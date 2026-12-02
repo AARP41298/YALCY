@@ -1,128 +1,167 @@
-﻿using System.Windows.Input;
-using HueApi.Models.Clip;
+﻿using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Input;
+using ReactiveUI;
+using YALCY.Integrations.Hue;
 
 namespace YALCY.ViewModels;
 
 public partial class MainWindowViewModel
 {
-    private string _hueIpStatus;
-    private string _hueRegisterStatus;
-    private string _hueStreamingClientStatus;
-    private string _hueEntertainmentGroupStatus;
-    private string _hueStreamingActiveStatus;
-    private string _hueMessage;
-    private string? _hueBridgeIp;
-    private RegisterEntertainmentResult _hueAuthResult;
-    public ICommand RegisterHueBridgeCommand { set; get; }
+    private string _hueMessage = string.Empty;
 
-    public string HueIpStatus
-    {
-        get => _hueIpStatus;
-        set
-        {
-            if (_hueIpStatus == value) return;
-            _hueIpStatus = value;
-            OnPropertyChanged();
-        }
-    }
+    /// <summary>All configured Hue bridges. Each one streams its own "YARG" entertainment area.</summary>
+    public ObservableCollection<HueBridgeViewModel> HueBridges { get; } = new();
 
-    public string HueRegisterStatus
-    {
-        get => _hueRegisterStatus;
-        set
-        {
-            if (_hueRegisterStatus == value) return;
-            _hueRegisterStatus = value;
-            OnPropertyChanged();
-        }
-    }
+    public ICommand AddHueBridgeCommand { get; private set; } = null!;
 
-    public string HueStreamingClientStatus
-    {
-        get => _hueStreamingClientStatus;
-        set
-        {
-            if (_hueStreamingClientStatus == value) return;
-            _hueStreamingClientStatus = value;
-            OnPropertyChanged();
-        }
-    }
-
-    public string HueEntertainmentGroupStatus
-    {
-        get => _hueEntertainmentGroupStatus;
-        set
-        {
-            if (_hueEntertainmentGroupStatus == value) return;
-            _hueEntertainmentGroupStatus = value;
-            OnPropertyChanged();
-        }
-    }
-
-    public string HueStreamingActiveStatus
-    {
-        get => _hueStreamingActiveStatus;
-        set
-        {
-            if (_hueStreamingActiveStatus == value) return;
-            _hueStreamingActiveStatus = value;
-            OnPropertyChanged();
-        }
-    }
+    /// <summary>Pairs the first bridge that is not paired yet (used by the empty-state and setup shortcuts).</summary>
+    public ICommand RegisterHueBridgeCommand { get; set; } = null!;
 
     public string HueMessage
     {
         get => _hueMessage;
-        set
-        {
-            if (_hueMessage != value)
-            {
-                _hueMessage = value;
-                OnPropertyChanged();
-            }
-        }
+        set => this.RaiseAndSetIfChanged(ref _hueMessage, value);
     }
 
-    public string? HueBridgeIp
+    private string _hueScanStatus = string.Empty;
+
+    /// <summary>Bridges found by the last network scan.</summary>
+    public ObservableCollection<HueDiscoveredBridgeViewModel> HueDiscoveredBridges { get; } = new();
+
+    public ICommand ScanHueBridgesCommand { get; private set; } = null!;
+
+    public string HueScanStatus
     {
-        get => _hueBridgeIp;
-        set
-        {
-            if (_hueBridgeIp != value)
-            {
-                _hueBridgeIp = value;
-                OnPropertyChanged();
-            }
-        }
+        get => _hueScanStatus;
+        set => this.RaiseAndSetIfChanged(ref _hueScanStatus, value);
     }
 
-    public RegisterEntertainmentResult HueAuthResult
+    private async Task ScanHueBridgesAsync()
     {
-        get => _hueAuthResult;
-        set
+        HueDiscoveredBridges.Clear();
+        var found = await HueTalker.ScanBridgesAsync(status => RunOnUiThread(() => HueScanStatus = status));
+
+        RunOnUiThread(() =>
         {
-            if (_hueAuthResult != value)
+            HueDiscoveredBridges.Clear();
+            foreach (var bridge in found)
             {
-                _hueAuthResult = value;
-                OnPropertyChanged();
+                HueDiscoveredBridges.Add(new HueDiscoveredBridgeViewModel(this, bridge.IpAddress.Trim(), bridge.BridgeId));
             }
+
+            RefreshDiscoveredHueBridges();
+            HueScanStatus = found.Count switch
+            {
+                0 => "Scan: no Hue bridge found. Check that the bridge is powered on and on the same network as this PC, or enter its IP manually.",
+                1 => "Scan: found 1 bridge.",
+                _ => $"Scan: found {found.Count} bridges."
+            };
+        });
+    }
+
+    /// <summary>Adds a scanned bridge, reusing an empty bridge card if there is one.</summary>
+    internal void AddDiscoveredHueBridge(HueDiscoveredBridgeViewModel discovered)
+    {
+        if (IsHueBridgeIpAdded(discovered.Ip))
+        {
+            RefreshDiscoveredHueBridges();
+            return;
+        }
+
+        var bridge = HueBridges.FirstOrDefault(b => string.IsNullOrWhiteSpace(b.Ip) && !b.IsRegistered)
+                     ?? AddHueBridge();
+        bridge.Ip = discovered.Ip;
+        bridge.RegisterStatus = "Registering Status: Found by scan. Press the bridge link button, then Register.";
+        RefreshDiscoveredHueBridges();
+        SaveSettingsNow();
+    }
+
+    private bool IsHueBridgeIpAdded(string ip)
+    {
+        return HueBridges.Any(b => string.Equals(b.Ip?.Trim(), ip, System.StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void RefreshDiscoveredHueBridges()
+    {
+        foreach (var discovered in HueDiscoveredBridges)
+        {
+            discovered.IsAdded = IsHueBridgeIpAdded(discovered.Ip);
         }
     }
 
     private void FeedInHueSettings()
     {
-        HueRegisterStatus = "Registering Status: Currently doing nothing.";
-        HueBridgeIp = SettingsManager.HueBridgeIp;
-
-        HueAuthResult = new RegisterEntertainmentResult
+        HueBridges.Clear();
+        foreach (var setting in SettingsManager.HueBridges)
         {
-            Username = SettingsManager.HueAuthResultUsername,
-            StreamingClientKey = SettingsManager.HueAuthResultStreamingClientKey,
-            Ip = SettingsManager.HueAuthResultIp
-        };
+            HueBridges.Add(new HueBridgeViewModel(this, setting.Clone()));
+        }
+    }
 
-        HueStreamingClientStatus = "Streaming Client Status: Currently doing nothing.";
-        HueEntertainmentGroupStatus = "Entertainment Group Status: Currently doing nothing.";
-        HueStreamingActiveStatus = "Streaming Active Status: Currently doing nothing.";
+    private void InitializeHueBridgeCommands()
+    {
+        AddHueBridgeCommand = ReactiveCommand.Create(AddHueBridge);
+        ScanHueBridgesCommand = ReactiveCommand.CreateFromTask(ScanHueBridgesAsync);
+        RegisterHueBridgeCommand = ReactiveCommand.CreateFromTask(async () =>
+        {
+            if (HueBridges.Count == 0)
+            {
+                AddHueBridge();
+                HueMessage = "Enter the IP address of your bridge, press its link button, then press Register.";
+                return;
+            }
+
+            var bridge = HueBridges.FirstOrDefault(b => !b.IsRegistered) ?? HueBridges[0];
+            await HueTalker.RegisterHueBridgeAsync(bridge, this);
+        });
+    }
+
+    public HueBridgeViewModel AddHueBridge()
+    {
+        var bridge = new HueBridgeViewModel(this, new HueBridgeSetting
+        {
+            Name = $"Bridge {HueBridges.Count + 1}",
+            Enabled = true
+        });
+        HueBridges.Add(bridge);
+        OnHueBridgeChanged(saveNow: false);
+        return bridge;
+    }
+
+    internal async Task RemoveHueBridgeAsync(HueBridgeViewModel bridge)
+    {
+        if (!HueBridges.Remove(bridge))
+        {
+            return;
+        }
+
+        await HueTalker.StopBridgeAsync(bridge.Id);
+        OnHueBridgeChanged(saveNow: true);
+    }
+
+    public IReadOnlyList<HueBridgeSetting> GetHueBridgeSettings()
+    {
+        return HueBridges.Select(b => b.ToSetting()).ToList();
+    }
+
+    /// <summary>
+    /// Called by a bridge after anything persisted changed. Lamp roles and pairing save right away,
+    /// so they survive a crash; typing an IP or name only marks the settings as unsaved.
+    /// </summary>
+    internal void OnHueBridgeChanged(bool saveNow)
+    {
+        PushHueLampSettings();
+        RefreshDiscoveredHueBridges();
+        if (saveNow)
+        {
+            SaveSettingsNow();
+        }
+        else
+        {
+            RefreshSettingsSaveStatus();
+        }
     }
 }

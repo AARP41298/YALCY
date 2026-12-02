@@ -52,7 +52,7 @@ public class HeadlessHost : IDisposable
         // Initialize Hue
         if (ViewModel.HueEnabledSetting.IsEnabled)
         {
-            await ViewModel.HueTalker.EnableHue(true, ViewModel.HueBridgeIp, ViewModel);
+            await ViewModel.HueTalker.EnableHue(true, ViewModel);
             AppLog.Write(LogLevel.Information, "Application", "  Hue: Enabled");
         }
         else

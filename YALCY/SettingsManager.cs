@@ -48,6 +48,7 @@ public class SettingsContainer
     public int? Rb3eStrobeMode { get; set; }
     public int? HueStrobeMode { get; set; }
     public List<HueLampAssignmentSetting>? HueLampAssignments { get; set; }
+    public List<HueBridgeSetting>? HueBridges { get; set; }
     public string? HueStrobeIdleColor { get; set; }
     public int? HueStrobeIdleBrightness { get; set; }
     public int? LifxStrobeMode { get; set; }
@@ -146,10 +147,7 @@ internal static class SettingsManager
     public static int[]? BlueChannelsChannel { get; private set; }
     public static int[]? YellowChannelsChannel { get; private set; }
     public static int[]? GreenChannelsChannel { get; private set; }
-    public static string? HueAuthResultUsername { get; private set; }
-    public static string? HueAuthResultStreamingClientKey { get; private set; }
-    public static string? HueAuthResultIp { get; private set; }
-    public static string? HueBridgeIp { get; private set; }
+    public static IReadOnlyList<HueBridgeSetting> HueBridges { get; private set; } = Array.Empty<HueBridgeSetting>();
     public static ushort UdpListenPort { get; set; }
     public static int FogDurationPercent { get; set; }
     public static int YargPacketTimeoutSeconds { get; set; } = DefaultYargPacketTimeoutSeconds;
@@ -162,8 +160,6 @@ internal static class SettingsManager
     public static int SerialStrobeMode { get; set; }
     public static int Rb3eStrobeMode { get; set; }
     public static int HueStrobeMode { get; set; }
-    public static IReadOnlyList<HueLampAssignmentSetting> HueLampAssignments { get; private set; } =
-        Array.Empty<HueLampAssignmentSetting>();
     public static string HueStrobeIdleColor { get; private set; } = HueColorHelper.DefaultStrobeIdleColor;
     public static int HueStrobeIdleBrightness { get; private set; } = HueColorHelper.DefaultStrobeIdleBrightness;
     public static int LifxStrobeMode { get; set; }
@@ -269,8 +265,16 @@ internal static class SettingsManager
         settings.CurrentMasterDimmerChannelSettings = mainViewModel.MasterDimmerSettings;
         settings.CurrentMasterDimmerValueChannelSettings = mainViewModel.MasterDimmerValues;
 
-        settings.HueAuthResult = mainViewModel.HueAuthResult;
-        settings.HueBridgeIP = mainViewModel.HueBridgeIp;
+        settings.HueBridges = mainViewModel.GetHueBridgeSettings().ToList();
+        // Older YALCY builds only know one bridge. Keep the first one in the legacy fields.
+        var firstBridge = settings.HueBridges.FirstOrDefault();
+        settings.HueBridgeIP = firstBridge?.Ip;
+        settings.HueAuthResult = new RegisterEntertainmentResult
+        {
+            Username = firstBridge?.Username ?? "",
+            StreamingClientKey = firstBridge?.StreamingClientKey ?? "",
+            Ip = firstBridge?.Ip ?? ""
+        };
         settings.UdpListenPort = mainViewModel.UdpListenPort;
         settings.FogDurationPercent = mainViewModel.FogDurationPercent;
         settings.YargPacketTimeoutSeconds = mainViewModel.YargPacketTimeoutSeconds;
@@ -291,7 +295,7 @@ internal static class SettingsManager
         settings.SerialStrobeMode = mainViewModel.SerialStrobeMode;
         settings.Rb3eStrobeMode = mainViewModel.Rb3eStrobeMode;
         settings.HueStrobeMode = mainViewModel.HueStrobeMode;
-        settings.HueLampAssignments = new List<HueLampAssignmentSetting>(mainViewModel.GetHueLampAssignments());
+        settings.HueLampAssignments = firstBridge?.LampAssignments.ToList() ?? new List<HueLampAssignmentSetting>();
         settings.HueStrobeIdleColor = HueColorHelper.NormalizeHex(mainViewModel.HueStrobeIdleColor) ?? HueColorHelper.DefaultStrobeIdleColor;
         settings.HueStrobeIdleBrightness = (int)Math.Round(mainViewModel.HueStrobeIdleBrightness);
         settings.LifxStrobeMode = mainViewModel.LifxStrobeMode;
@@ -328,7 +332,7 @@ internal static class SettingsManager
             })
             .ToList();
 
-        HueLampAssignments = settings.HueLampAssignments ?? new();
+        HueBridges = (settings.HueBridges ?? new()).Select(b => b.Clone()).ToList();
         HueStrobeIdleColor = settings.HueStrobeIdleColor ?? HueColorHelper.DefaultStrobeIdleColor;
         HueStrobeIdleBrightness = settings.HueStrobeIdleBrightness ?? HueColorHelper.DefaultStrobeIdleBrightness;
         mainViewModel.MarkSettingsSaved();
@@ -552,10 +556,7 @@ internal static class SettingsManager
         MasterDimmerValuesChannel = container.CurrentMasterDimmerValueChannelSettings?.Channel ?? MasterDimmerValuesChannel;
         MasterDimmerSettingsChannel = container.CurrentMasterDimmerChannelSettings?.Channel ?? MasterDimmerSettingsChannel;
 
-        HueAuthResultUsername = container.HueAuthResult?.Username ?? "";
-        HueAuthResultStreamingClientKey = container.HueAuthResult?.StreamingClientKey ?? "";
-        HueAuthResultIp = container.HueAuthResult?.Ip ?? "";
-        HueBridgeIp = container.HueBridgeIP;
+        HueBridges = LoadHueBridges(container);
 
         UdpListenPort = container.UdpListenPort == 0 ? DefaultUdpListenPort : container.UdpListenPort;
         FogDurationPercent = Math.Clamp(container.FogDurationPercent ?? 100, 0, 100);
@@ -596,15 +597,6 @@ internal static class SettingsManager
         SerialStrobeMode = StrobeOutputModes.Normalize(container.SerialStrobeMode ?? StrobeOutputModes.StrobeCommand);
         Rb3eStrobeMode = StrobeOutputModes.Normalize(container.Rb3eStrobeMode ?? StrobeOutputModes.StrobeCommand);
         HueStrobeMode = StrobeOutputModes.Normalize(container.HueStrobeMode ?? StrobeOutputModes.StrobeCommand);
-        HueLampAssignments = (container.HueLampAssignments ?? new List<HueLampAssignmentSetting>())
-            .Where(assignment => assignment != null)
-            .Select(assignment => new HueLampAssignmentSetting
-            {
-                ChannelId = assignment.ChannelId,
-                Name = assignment.Name ?? string.Empty,
-                Role = HueLampRoles.Normalize(assignment.Role)
-            })
-            .ToList();
         HueStrobeIdleColor = HueColorHelper.NormalizeHex(container.HueStrobeIdleColor) ?? HueColorHelper.DefaultStrobeIdleColor;
         HueStrobeIdleBrightness = Math.Clamp(container.HueStrobeIdleBrightness ?? HueColorHelper.DefaultStrobeIdleBrightness, 0, 100);
         LifxStrobeMode = StrobeOutputModes.Normalize(container.LifxStrobeMode ?? StrobeOutputModes.StrobeCommand);
@@ -619,6 +611,53 @@ internal static class SettingsManager
         GlowWormOptions = container.GlowWormOptions ?? new();
         CloseToTrayOnClose = container.CloseToTrayOnClose;
         ThemeVariant = NormalizeThemeVariant(container.ThemeVariant);
+    }
+
+    /// <summary>
+    /// Reads the bridge list. Settings from single-bridge builds (HueBridgeIP, HueAuthResult,
+    /// HueLampAssignments) become the first bridge.
+    /// </summary>
+    private static IReadOnlyList<HueBridgeSetting> LoadHueBridges(SettingsContainer container)
+    {
+        if (container.HueBridges != null)
+        {
+            var seen = new HashSet<string>();
+            return container.HueBridges
+                .Where(bridge => bridge != null)
+                .Select(bridge => bridge.Clone())
+                .Select(bridge =>
+                {
+                    // Copied settings files may contain duplicate ids; ids must be unique per bridge.
+                    if (!seen.Add(bridge.Id))
+                    {
+                        bridge.Id = HueBridgeSetting.NewId();
+                        seen.Add(bridge.Id);
+                    }
+
+                    return bridge;
+                })
+                .ToList();
+        }
+
+        var legacyIp = container.HueBridgeIP;
+        var legacyUsername = container.HueAuthResult?.Username;
+        if (string.IsNullOrWhiteSpace(legacyIp) && string.IsNullOrWhiteSpace(legacyUsername))
+        {
+            return Array.Empty<HueBridgeSetting>();
+        }
+
+        return new List<HueBridgeSetting>
+        {
+            new HueBridgeSetting
+            {
+                Name = "Bridge 1",
+                Ip = legacyIp,
+                Username = legacyUsername ?? "",
+                StreamingClientKey = container.HueAuthResult?.StreamingClientKey ?? "",
+                Enabled = true,
+                LampAssignments = container.HueLampAssignments ?? new List<HueLampAssignmentSetting>()
+            }.Clone()
+        };
     }
 
     private static void LoadDefaults()
@@ -644,10 +683,7 @@ internal static class SettingsManager
 
         MasterDimmerValuesChannel = new[] { 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 };
 
-        HueAuthResultUsername = "";
-        HueAuthResultStreamingClientKey = "";
-        HueAuthResultIp = "";
-        HueBridgeIp = "";
+        HueBridges = Array.Empty<HueBridgeSetting>();
 
         UdpListenPort = DefaultUdpListenPort;
         FogDurationPercent = 100;
@@ -664,7 +700,6 @@ internal static class SettingsManager
         SerialStrobeMode = StrobeOutputModes.StrobeCommand;
         Rb3eStrobeMode = StrobeOutputModes.StrobeCommand;
         HueStrobeMode = StrobeOutputModes.StrobeCommand;
-        HueLampAssignments = Array.Empty<HueLampAssignmentSetting>();
         HueStrobeIdleColor = HueColorHelper.DefaultStrobeIdleColor;
         HueStrobeIdleBrightness = HueColorHelper.DefaultStrobeIdleBrightness;
         LifxStrobeMode = StrobeOutputModes.StrobeCommand;

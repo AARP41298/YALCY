@@ -269,7 +269,7 @@ public partial class MainWindowViewModel : ViewModelBase, INotifyPropertyChanged
             SettingsManager.HueEnabledSettingIsEnabled,
             "YALCY is talking hue!",
             "YALCY is NOT talking hue!",
-            async (isEnabled) => await HueTalker.EnableHue(isEnabled, HueBridgeIp),
+            async (isEnabled) => await HueTalker.EnableHue(isEnabled, this),
             "Enable or disable output to the Hue Bridge"
         );
 
@@ -365,7 +365,6 @@ public partial class MainWindowViewModel : ViewModelBase, INotifyPropertyChanged
 
     private void InitializeCommands()
     {
-        RegisterHueBridgeCommand = ReactiveCommand.CreateFromTask(() => HueTalker.RegisterHueBridgeAsync(HueBridgeIp));
         DiscoverLifxDevicesCommand = ReactiveCommand.CreateFromTask(() => LifxTalker.DiscoverDevicesAsync(this));
         DiscoverHomeAssistantLightsCommand = ReactiveCommand.CreateFromTask(() => HomeAssistantTalker.DiscoverLightsAsync(this));
         AddHomeAssistantEntityCommand = ReactiveCommand.Create(AddHomeAssistantEntity);
@@ -401,7 +400,7 @@ public partial class MainWindowViewModel : ViewModelBase, INotifyPropertyChanged
         await StopSafelyAsync("Art-Net", () => ArtNetTalker.EnableDmxTalkerAsync(false, this));
         await StopSafely("Serial", () => SerialTalker.EnableSerialTalker(false, this));
         await StopSafely("StageKit", () => StageKitTalker.EnableStageKitTalker(false));
-        await StopSafelyAsync("Hue", () => HueTalker.EnableHue(false, HueBridgeIp, this));
+        await StopSafelyAsync("Hue", () => HueTalker.EnableHue(false, this));
         await StopSafelyAsync("LIFX", () => LifxTalker.EnableLifxLan(false, this));
         await StopSafelyAsync("Home Assistant", () => HomeAssistantTalker.EnableHomeAssistant(false, this));
         await StopSafelyAsync("WLED", () => WledTalker.EnableWled(false, this));

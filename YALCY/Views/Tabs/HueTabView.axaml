@@ -4,6 +4,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:YALCY.ViewModels"
              xmlns:components="clr-namespace:YALCY.Views.Components"
+             xmlns:hue="clr-namespace:YALCY.Integrations.Hue"
              x:Class="YALCY.Views.Tabs.HueTabView"
              x:DataType="vm:MainWindowViewModel"
              mc:Ignorable="d">
@@ -18,7 +19,7 @@
             <components:TabHeroHeader Grid.Row="0"
                                       Margin="0,0,0,16"
                                       HeaderTitle="Philips Hue Integration"
-                                      Subtitle="Real-time entertainment area streaming with low-latency Hue entertainment sync"
+                                      Subtitle="Real-time entertainment area streaming to one or more Hue bridges"
                                       IconData="{StaticResource IconHue}">
                 <components:TabHeroHeader.BadgeContent>
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -45,27 +46,117 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left Column: Bridge Connection & Strobe Configuration Card -->
+                <!-- Left Column: Shared Setup & Strobe Configuration Card -->
                 <Border Grid.Column="0"
                         Background="{DynamicResource AppPanelBackground}"
                         BorderBrush="{DynamicResource AppBorder}"
                         BorderThickness="1"
                         CornerRadius="12"
                         Padding="20"
-                        Margin="0,0,16,0">
+                        Margin="0,0,16,0"
+                        VerticalAlignment="Top">
                     <StackPanel Spacing="16">
                         <!-- Card Header -->
-                        <StackPanel Orientation="Horizontal" Spacing="12">
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="Bridge Connection"
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="Bridges &amp; Strobe"
                                            FontSize="15"
                                            FontWeight="Bold"
                                            Foreground="{DynamicResource AppTextPrimary}"/>
-                                <TextBlock Text="Configure Hue Hub and streaming settings"
+                                <TextBlock Text="Settings shared by every Hue bridge"
                                            FontSize="11"
                                            Foreground="{DynamicResource AppTextMuted}"/>
                             </StackPanel>
-                        </StackPanel>
+                            <Button Grid.Column="1"
+                                    Content="➕ Add Bridge"
+                                    Command="{Binding AddHueBridgeCommand}"
+                                    CornerRadius="7"
+                                    Height="36"
+                                    Padding="14,0"
+                                    FontWeight="SemiBold"
+                                    VerticalAlignment="Center"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center"/>
+                        </Grid>
+
+                        <!-- Bridge Scan -->
+                        <Border Background="{DynamicResource AppInputBackground}"
+                                BorderBrush="{DynamicResource AppBorder}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="14">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <TextBlock Text="Find Bridges"
+                                                   FontSize="12"
+                                                   FontWeight="Bold"
+                                                   Foreground="{DynamicResource AppTextPrimary}"/>
+                                        <TextBlock Text="Searches your local network, no IP needed"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource AppTextMuted}"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1"
+                                            Content="📡 Scan Network"
+                                            Command="{Binding ScanHueBridgesCommand}"
+                                            CornerRadius="7"
+                                            Height="34"
+                                            Padding="12,0"
+                                            FontWeight="SemiBold"
+                                            VerticalAlignment="Center"
+                                            HorizontalContentAlignment="Center"
+                                            VerticalContentAlignment="Center"/>
+                                </Grid>
+                                <TextBlock Text="{Binding HueScanStatus}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource AppTextMuted}"
+                                           TextWrapping="Wrap"
+                                           IsVisible="{Binding HueScanStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                <ItemsControl ItemsSource="{Binding HueDiscoveredBridges}"
+                                              IsVisible="{Binding !!HueDiscoveredBridges.Count}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:HueDiscoveredBridgeViewModel">
+                                            <Border Background="{DynamicResource AppCardBackground}"
+                                                    BorderBrush="{DynamicResource AppBorderStrong}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="8"
+                                                    Padding="10,6"
+                                                    Margin="0,0,0,6">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                        <TextBlock Text="{Binding Ip}"
+                                                                   FontSize="12"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource AppTextPrimary}"/>
+                                                        <TextBlock Text="{Binding BridgeId}"
+                                                                   FontSize="10"
+                                                                   Foreground="{DynamicResource AppTextMuted}"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1"
+                                                            Content="➕ Add"
+                                                            Command="{Binding AddCommand}"
+                                                            IsVisible="{Binding CanAdd}"
+                                                            CornerRadius="7"
+                                                            Height="30"
+                                                            Padding="10,0"
+                                                            VerticalAlignment="Center"
+                                                            HorizontalContentAlignment="Center"
+                                                            VerticalContentAlignment="Center"/>
+                                                    <TextBlock Grid.Column="1"
+                                                               Text="✓ Added"
+                                                               IsVisible="{Binding IsAdded}"
+                                                               FontSize="11"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource AppTextSecondary}"
+                                                               VerticalAlignment="Center"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
 
                         <!-- Setup & Requirements Panel -->
                         <Border Background="{DynamicResource AppInputBackground}"
@@ -85,41 +176,22 @@
                                            FontSize="11"
                                            Foreground="{DynamicResource AppTextSecondary}"
                                            Margin="22,0,0,0"/>
-                                <TextBlock Text="• Create an Entertainment Area named &quot;YARG&quot; in Hue app"
+                                <TextBlock Text="• Create an Entertainment Area in the Hue app on every bridge, then pick it with &quot;Refresh areas&quot;"
+                                           TextWrapping="Wrap"
                                            FontSize="11"
                                            Foreground="{DynamicResource AppTextSecondary}"
                                            Margin="22,0,0,0"/>
-                                <TextBlock Text="• Press the physical button on the Hub, then click Register"
+                                <TextBlock Text="• For each bridge: press its link button, then click Register"
                                            FontSize="11"
+                                           Foreground="{DynamicResource AppTextSecondary}"
+                                           Margin="22,0,0,0"/>
+                                <TextBlock Text="• All bridges form one rig: Auto lamps share the 8 Stage Kit positions in bridge order (top to bottom), strobe lamps flash on every bridge"
+                                           FontSize="11"
+                                           TextWrapping="Wrap"
                                            Foreground="{DynamicResource AppTextSecondary}"
                                            Margin="22,0,0,0"/>
                             </StackPanel>
                         </Border>
-
-                        <!-- Hub IP & Register -->
-                        <StackPanel Spacing="6">
-                            <TextBlock Text="Hue Bridge IP Address"
-                                       FontSize="11"
-                                       FontWeight="SemiBold"
-                                       Foreground="{DynamicResource AppTextSecondary}"/>
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBox Grid.Column="0"
-                                         Text="{Binding HueBridgeIp, Mode=TwoWay}"
-                                         Watermark="192.168.1.xxx"
-                                         CornerRadius="7"
-                                         Height="36"
-                                         VerticalContentAlignment="Center"
-                                         Margin="0,0,10,0"/>
-                                <Button Grid.Column="1"
-                                        Content="🔘 Register"
-                                        Command="{Binding RegisterHueBridgeCommand}"
-                                        CornerRadius="7"
-                                        Height="36"
-                                        Padding="14,0"
-                                        FontWeight="SemiBold"
-                                        VerticalAlignment="Center"/>
-                            </Grid>
-                        </StackPanel>
 
                         <!-- Strobe Behavior Segmented Toggle -->
                         <StackPanel Spacing="6">
@@ -204,50 +276,15 @@
                                             Height="68"
                                             Padding="12,0"
                                             FontWeight="SemiBold"
-                                            VerticalAlignment="Center"/>
+                                            VerticalAlignment="Center"
+                                            HorizontalContentAlignment="Center"
+                                            VerticalContentAlignment="Center"/>
                                 </Grid>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Diagnostics & Status Panel -->
-                        <Border Background="{DynamicResource AppInputBackground}"
-                                BorderBrush="{DynamicResource AppBorder}"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Padding="12">
-                            <StackPanel Spacing="6">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="ℹ️" FontSize="13" VerticalAlignment="Center"/>
-                                    <TextBlock Text="Bridge Status &amp; Diagnostics"
-                                               FontSize="11"
-                                               FontWeight="Bold"
-                                               Foreground="{DynamicResource AppTextPrimary}"/>
-                                </StackPanel>
-                                <TextBlock Text="{Binding HueIpStatus}"
+                                <TextBlock Text="{Binding HueLampStatus}"
                                            FontSize="11"
                                            Foreground="{DynamicResource AppTextMuted}"
                                            TextWrapping="Wrap"
-                                           IsVisible="{Binding HueIpStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                                <TextBlock Text="{Binding HueRegisterStatus}"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource AppTextMuted}"
-                                           TextWrapping="Wrap"
-                                           IsVisible="{Binding HueRegisterStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                                <TextBlock Text="{Binding HueStreamingClientStatus}"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource AppTextMuted}"
-                                           TextWrapping="Wrap"
-                                           IsVisible="{Binding HueStreamingClientStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                                <TextBlock Text="{Binding HueEntertainmentGroupStatus}"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource AppTextMuted}"
-                                           TextWrapping="Wrap"
-                                           IsVisible="{Binding HueEntertainmentGroupStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                                <TextBlock Text="{Binding HueStreamingActiveStatus}"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource AppTextMuted}"
-                                           TextWrapping="Wrap"
-                                           IsVisible="{Binding HueStreamingActiveStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                           IsVisible="{Binding HueLampStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                             </StackPanel>
                         </Border>
 
@@ -270,129 +307,309 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Right Column: Entertainment Lamps Card -->
-                <Border Grid.Column="1"
-                        Background="{DynamicResource AppPanelBackground}"
-                        BorderBrush="{DynamicResource AppBorder}"
-                        BorderThickness="1"
-                        CornerRadius="12"
-                        Padding="20">
-                    <Grid RowDefinitions="Auto,Auto,*">
-                        <!-- Header -->
-                        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
-                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                <TextBlock Text="Entertainment Area Lamps"
-                                           FontSize="15"
-                                           FontWeight="Bold"
-                                           Foreground="{DynamicResource AppTextPrimary}"/>
-                                <TextBlock Text="Physical lamps configured in the &quot;YARG&quot; area"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource AppTextMuted}"/>
-                            </StackPanel>
-                            <Button Grid.Column="1"
-                                    Content="🔍 Discover Lamps"
-                                    Command="{Binding DiscoverHueLampsCommand}"
-                                    CornerRadius="7"
-                                    Height="36"
-                                    Padding="14,0"
-                                    FontWeight="SemiBold"
-                                    VerticalAlignment="Center"/>
-                        </Grid>
-
-                        <!-- Status & Role Guide Panel -->
-                        <Border Grid.Row="1"
-                                Background="{DynamicResource AppInputBackground}"
-                                BorderBrush="{DynamicResource AppBorder}"
-                                BorderThickness="1"
-                                CornerRadius="8"
-                                Padding="12"
-                                Margin="0,0,0,16">
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="{Binding HueLampStatus}"
-                                           FontSize="11"
-                                           FontWeight="SemiBold"
-                                           Foreground="{DynamicResource AppTextSecondary}"
-                                           TextWrapping="Wrap"/>
-                                <TextBlock Text="• Auto: dynamic sharing across 8 Stage Kit cues  • Light N: fixed cue  • Strobe: dedicated strobe"
-                                           FontSize="11"
-                                           Foreground="{DynamicResource AppTextMuted}"
-                                           TextWrapping="Wrap"/>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Lamps List -->
-                        <components:EmptyState Grid.Row="2" IsVisible="{Binding !HueLamps.Count}" VerticalAlignment="Top"
-                            Heading="No Hue lamps discovered yet"
-                            Description="Enter your bridge IP above, press the physical link button on the bridge, then pair it. Configure a YARG Entertainment area in the Hue app and discover its lamps.">
-                            <components:EmptyState.Actions><WrapPanel><Button Content="Pair bridge" Command="{Binding RegisterHueBridgeCommand}" Margin="0,0,8,6" /><Button Content="Discover lamps" Command="{Binding DiscoverHueLampsCommand}" Margin="0,0,8,6" /></WrapPanel></components:EmptyState.Actions>
+                <!-- Right Column: one card per bridge -->
+                <StackPanel Grid.Column="1">
+                    <Border Background="{DynamicResource AppPanelBackground}"
+                            BorderBrush="{DynamicResource AppBorder}"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="20"
+                            IsVisible="{Binding !HueBridges.Count}">
+                        <components:EmptyState VerticalAlignment="Top"
+                            Heading="No Hue bridge added yet"
+                            Description="Scan the network or add a bridge by IP, press the physical link button on the bridge, then register. Choose one of its Entertainment areas and discover its lamps.">
+                            <components:EmptyState.Actions><WrapPanel><Button Content="Scan network" Command="{Binding ScanHueBridgesCommand}" Margin="0,0,8,6" /><Button Content="Add bridge manually" Command="{Binding AddHueBridgeCommand}" Margin="0,0,8,6" /></WrapPanel></components:EmptyState.Actions>
                         </components:EmptyState>
-                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" IsVisible="{Binding !!HueLamps.Count}" MaxHeight="520">
-                            <ItemsControl ItemsSource="{Binding HueLamps}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:HueLampViewModel">
-                                        <Border Background="{DynamicResource AppCardBackground}"
-                                                BorderBrush="{DynamicResource AppBorderStrong}"
-                                                BorderThickness="1"
-                                                CornerRadius="10"
-                                                Padding="14,10"
-                                                Margin="0,0,0,8">
-                                            <Grid ColumnDefinitions="Auto,*,Auto,Auto" VerticalAlignment="Center">
-                                                <Border Grid.Column="0"
-                                                        Background="{DynamicResource SystemAccentColor}"
-                                                        Width="36"
-                                                        Height="36"
-                                                        CornerRadius="8"
-                                                        Margin="0,0,12,0"
-                                                        VerticalAlignment="Center">
-                                                    <PathIcon Data="{StaticResource IconHue}"
-                                                              Width="18"
-                                                              Height="18"
-                                                              Foreground="{DynamicResource SystemAccentContrastBrush}"
-                                                              HorizontalAlignment="Center"
-                                                              VerticalAlignment="Center"/>
-                                                </Border>
+                    </Border>
 
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
-                                                    <TextBlock Text="{Binding DisplayName}"
-                                                               FontWeight="SemiBold"
-                                                               FontSize="13"
-                                                               Foreground="{DynamicResource AppTextPrimary}"
-                                                               TextTrimming="CharacterEllipsis"/>
-                                                    <TextBlock Text="{Binding Name}"
-                                                               FontSize="11"
-                                                               Foreground="{DynamicResource AppTextMuted}"
-                                                               TextTrimming="CharacterEllipsis"/>
-                                                </StackPanel>
-
-                                                <Border Grid.Column="2"
-                                                        Background="{DynamicResource AppInputBackground}"
-                                                        BorderBrush="{DynamicResource AppBorder}"
-                                                        BorderThickness="1"
-                                                        CornerRadius="6"
-                                                        Padding="8,4"
-                                                        Margin="0,0,16,0"
-                                                        VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding Position}"
-                                                               FontSize="11"
-                                                               FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource AppTextSecondary}"/>
-                                                </Border>
-
-                                                <ComboBox Grid.Column="3"
-                                                          ItemsSource="{Binding AvailableRoles}"
-                                                          SelectedItem="{Binding SelectedRole, Mode=TwoWay}"
-                                                          CornerRadius="7"
-                                                          Width="180"
-                                                          Height="34"
+                    <ItemsControl ItemsSource="{Binding HueBridges}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:HueBridgeViewModel">
+                                <Border Background="{DynamicResource AppPanelBackground}"
+                                        BorderBrush="{DynamicResource AppBorder}"
+                                        BorderThickness="1"
+                                        CornerRadius="12"
+                                        Padding="20"
+                                        Margin="0,0,0,16">
+                                    <StackPanel Spacing="14">
+                                        <!-- Bridge header: name, pairing state, stream toggle, remove -->
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
+                                            <Border Grid.Column="0"
+                                                    Background="{DynamicResource SystemAccentColor}"
+                                                    Width="36"
+                                                    Height="36"
+                                                    CornerRadius="8"
+                                                    Margin="0,0,12,0"
+                                                    VerticalAlignment="Center">
+                                                <PathIcon Data="{StaticResource IconHue}"
+                                                          Width="18"
+                                                          Height="18"
+                                                          Foreground="{DynamicResource SystemAccentContrastBrush}"
+                                                          HorizontalAlignment="Center"
                                                           VerticalAlignment="Center"/>
+                                            </Border>
+                                            <TextBox Grid.Column="1"
+                                                     Text="{Binding Name, Mode=TwoWay}"
+                                                     Watermark="Bridge name"
+                                                     FontWeight="SemiBold"
+                                                     CornerRadius="7"
+                                                     Height="36"
+                                                     VerticalContentAlignment="Center"
+                                                     Margin="0,0,12,0"/>
+                                            <Border Grid.Column="2"
+                                                    Background="{DynamicResource AppInputBackground}"
+                                                    BorderBrush="{DynamicResource AppBorder}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="6"
+                                                    Padding="8,4"
+                                                    Margin="0,0,12,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding PairingState}"
+                                                           FontSize="11"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource AppTextSecondary}"/>
+                                            </Border>
+                                            <CheckBox Grid.Column="3"
+                                                      Content="Stream"
+                                                      IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                      ToolTip.Tip="Stream to this bridge while Hue output is on"
+                                                      Margin="0,0,12,0"
+                                                      VerticalAlignment="Center"/>
+                                            <Button Grid.Column="4"
+                                                    Content="🗑 Remove"
+                                                    Command="{Binding RemoveCommand}"
+                                                    ToolTip.Tip="Remove this bridge from YALCY"
+                                                    CornerRadius="7"
+                                                    Height="36"
+                                                    Padding="12,0"
+                                                    VerticalAlignment="Center"
+                                                    HorizontalContentAlignment="Center"
+                                                    VerticalContentAlignment="Center"/>
+                                        </Grid>
+
+                                        <!-- IP & Register -->
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Text="Hue Bridge IP Address"
+                                                       FontSize="11"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource AppTextSecondary}"/>
+                                            <Grid ColumnDefinitions="*,Auto,Auto">
+                                                <TextBox Grid.Column="0"
+                                                         Text="{Binding Ip, Mode=TwoWay}"
+                                                         Watermark="192.168.1.xxx"
+                                                         CornerRadius="7"
+                                                         Height="36"
+                                                         VerticalContentAlignment="Center"
+                                                         Margin="0,0,10,0"/>
+                                                <Button Grid.Column="1"
+                                                        Content="🔘 Register"
+                                                        Command="{Binding RegisterCommand}"
+                                                        CornerRadius="7"
+                                                        Height="36"
+                                                        Padding="14,0"
+                                                        FontWeight="SemiBold"
+                                                        VerticalAlignment="Center"
+                                                        HorizontalContentAlignment="Center"
+                                                        VerticalContentAlignment="Center"/>
+                                                <Button Grid.Column="2"
+                                                        Content="Unpair"
+                                                        Command="{Binding UnpairCommand}"
+                                                        IsVisible="{Binding IsRegistered}"
+                                                        ToolTip.Tip="Forget the stored pairing so this bridge can be registered again"
+                                                        CornerRadius="7"
+                                                        Height="36"
+                                                        Padding="12,0"
+                                                        Margin="10,0,0,0"
+                                                        VerticalAlignment="Center"
+                                                        HorizontalContentAlignment="Center"
+                                                        VerticalContentAlignment="Center"/>
                                             </Grid>
+                                        </StackPanel>
+
+                                        <!-- Entertainment Area Picker -->
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Text="Entertainment Area"
+                                                       FontSize="11"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource AppTextSecondary}"/>
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <ComboBox Grid.Column="0"
+                                                          ItemsSource="{Binding EntertainmentAreas}"
+                                                          SelectedItem="{Binding SelectedEntertainmentArea, Mode=TwoWay}"
+                                                          IsEnabled="{Binding IsRegistered}"
+                                                          PlaceholderText="{Binding AreaPlaceholder}"
+                                                          HorizontalAlignment="Stretch"
+                                                          CornerRadius="7"
+                                                          Height="36"
+                                                          Margin="0,0,10,0">
+                                                    <ComboBox.ItemTemplate>
+                                                        <DataTemplate x:DataType="hue:HueEntertainmentAreaOption">
+                                                            <TextBlock Text="{Binding DisplayName}"/>
+                                                        </DataTemplate>
+                                                    </ComboBox.ItemTemplate>
+                                                </ComboBox>
+                                                <Button Grid.Column="1"
+                                                        Content="🔄 Refresh areas"
+                                                        Command="{Binding RefreshAreasCommand}"
+                                                        IsEnabled="{Binding IsRegistered}"
+                                                        ToolTip.Tip="Read the entertainment areas from this bridge"
+                                                        CornerRadius="7"
+                                                        Height="36"
+                                                        Padding="12,0"
+                                                        VerticalAlignment="Center"
+                                                        HorizontalContentAlignment="Center"
+                                                        VerticalContentAlignment="Center"/>
+                                            </Grid>
+                                            <TextBlock Text="{Binding AreaStatus}"
+                                                       FontSize="11"
+                                                       Foreground="{DynamicResource AppTextMuted}"
+                                                       TextWrapping="Wrap"/>
+                                        </StackPanel>
+
+                                        <!-- Diagnostics & Status Panel -->
+                                        <Border Background="{DynamicResource AppInputBackground}"
+                                                BorderBrush="{DynamicResource AppBorder}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="12">
+                                            <StackPanel Spacing="6">
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <TextBlock Text="ℹ️" FontSize="13" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="Bridge Status &amp; Diagnostics"
+                                                               FontSize="11"
+                                                               FontWeight="Bold"
+                                                               Foreground="{DynamicResource AppTextPrimary}"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding IpStatus}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource AppTextMuted}"
+                                                           TextWrapping="Wrap"
+                                                           IsVisible="{Binding IpStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                                <TextBlock Text="{Binding RegisterStatus}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource AppTextMuted}"
+                                                           TextWrapping="Wrap"
+                                                           IsVisible="{Binding RegisterStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                                <TextBlock Text="{Binding StreamingClientStatus}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource AppTextMuted}"
+                                                           TextWrapping="Wrap"
+                                                           IsVisible="{Binding StreamingClientStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                                <TextBlock Text="{Binding EntertainmentGroupStatus}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource AppTextMuted}"
+                                                           TextWrapping="Wrap"
+                                                           IsVisible="{Binding EntertainmentGroupStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                                <TextBlock Text="{Binding StreamingActiveStatus}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource AppTextMuted}"
+                                                           TextWrapping="Wrap"
+                                                           IsVisible="{Binding StreamingActiveStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                                            </StackPanel>
                                         </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
-                    </Grid>
-                </Border>
+
+                                        <!-- Bridge error (if any) -->
+                                        <Border Background="#2A1515"
+                                                BorderBrush="#DC2626"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="12"
+                                                IsVisible="{Binding Message, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <TextBlock Text="⚠️" FontSize="14" VerticalAlignment="Center"/>
+                                                <TextBlock Text="{Binding Message}"
+                                                           FontSize="11"
+                                                           Foreground="#EF4444"
+                                                           VerticalAlignment="Center"
+                                                           TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Lamps header -->
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="Entertainment Area Lamps"
+                                                           FontSize="13"
+                                                           FontWeight="Bold"
+                                                           Foreground="{DynamicResource AppTextPrimary}"/>
+                                                <TextBlock Text="{Binding LampStatus}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource AppTextMuted}"
+                                                           TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="1"
+                                                    Content="🔍 Discover Lamps"
+                                                    Command="{Binding DiscoverLampsCommand}"
+                                                    CornerRadius="7"
+                                                    Height="36"
+                                                    Padding="14,0"
+                                                    FontWeight="SemiBold"
+                                                    VerticalAlignment="Center"
+                                                    HorizontalContentAlignment="Center"
+                                                    VerticalContentAlignment="Center"/>
+                                        </Grid>
+                                        <TextBlock Text="• Auto: dynamic sharing across 8 Stage Kit cues  • Light N: fixed cue  • Strobe: dedicated strobe"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource AppTextMuted}"
+                                                   TextWrapping="Wrap"/>
+
+                                        <!-- Lamps List -->
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding !!Lamps.Count}" MaxHeight="520">
+                                            <ItemsControl ItemsSource="{Binding Lamps}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:HueLampViewModel">
+                                                        <Border Background="{DynamicResource AppCardBackground}"
+                                                                BorderBrush="{DynamicResource AppBorderStrong}"
+                                                                BorderThickness="1"
+                                                                CornerRadius="10"
+                                                                Padding="14,10"
+                                                                Margin="0,0,0,8">
+                                                            <Grid ColumnDefinitions="*,Auto,Auto" VerticalAlignment="Center">
+                                                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                                    <TextBlock Text="{Binding DisplayName}"
+                                                                               FontWeight="SemiBold"
+                                                                               FontSize="13"
+                                                                               Foreground="{DynamicResource AppTextPrimary}"
+                                                                               TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding Name}"
+                                                                               FontSize="11"
+                                                                               Foreground="{DynamicResource AppTextMuted}"
+                                                                               TextTrimming="CharacterEllipsis"/>
+                                                                </StackPanel>
+
+                                                                <Border Grid.Column="1"
+                                                                        Background="{DynamicResource AppInputBackground}"
+                                                                        BorderBrush="{DynamicResource AppBorder}"
+                                                                        BorderThickness="1"
+                                                                        CornerRadius="6"
+                                                                        Padding="8,4"
+                                                                        Margin="0,0,16,0"
+                                                                        VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding Position}"
+                                                                               FontSize="11"
+                                                                               FontWeight="SemiBold"
+                                                                               Foreground="{DynamicResource AppTextSecondary}"/>
+                                                                </Border>
+
+                                                                <ComboBox Grid.Column="2"
+                                                                          ItemsSource="{Binding AvailableRoles}"
+                                                                          SelectedItem="{Binding SelectedRole, Mode=TwoWay}"
+                                                                          CornerRadius="7"
+                                                                          Width="180"
+                                                                          Height="34"
+                                                                          VerticalAlignment="Center"/>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
             </Grid>
         </Grid>
     </ScrollViewer>

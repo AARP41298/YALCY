@@ -32,6 +32,78 @@ public sealed class HueLampAssignmentSetting
 }
 
 /// <summary>
+/// One paired Hue bridge. Each bridge streams its own "YARG" entertainment area; channel ids are per bridge,
+/// so the lamp roles are stored with the bridge they belong to.
+/// </summary>
+public sealed class HueBridgeSetting
+{
+    public string Id { get; set; } = NewId();
+    public string Name { get; set; } = string.Empty;
+    public string? Ip { get; set; }
+    public string? Username { get; set; }
+    public string? StreamingClientKey { get; set; }
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Id of the entertainment area to stream. Empty means "the area named YARG" (older settings).</summary>
+    public string? EntertainmentAreaId { get; set; }
+
+    /// <summary>Name of the chosen area, shown before the areas were fetched from the bridge.</summary>
+    public string? EntertainmentAreaName { get; set; }
+
+    public List<HueLampAssignmentSetting> LampAssignments { get; set; } = new();
+
+    public static string NewId() => Guid.NewGuid().ToString("N");
+
+    public HueBridgeSetting Clone()
+    {
+        return new HueBridgeSetting
+        {
+            Id = string.IsNullOrWhiteSpace(Id) ? NewId() : Id,
+            Name = Name ?? string.Empty,
+            Ip = Ip?.Trim(),
+            Username = Username ?? string.Empty,
+            StreamingClientKey = StreamingClientKey ?? string.Empty,
+            Enabled = Enabled,
+            EntertainmentAreaId = string.IsNullOrWhiteSpace(EntertainmentAreaId) ? null : EntertainmentAreaId.Trim(),
+            EntertainmentAreaName = EntertainmentAreaName,
+            LampAssignments = (LampAssignments ?? new List<HueLampAssignmentSetting>())
+                .Where(a => a != null)
+                .Select(a => new HueLampAssignmentSetting
+                {
+                    ChannelId = a.ChannelId,
+                    Name = a.Name ?? string.Empty,
+                    Role = HueLampRoles.Normalize(a.Role)
+                })
+                .ToList()
+        };
+    }
+}
+
+/// <summary>An entertainment area of a bridge, as offered in the area picker.</summary>
+public sealed class HueEntertainmentAreaOption
+{
+    public HueEntertainmentAreaOption(string id, string name, int? channelCount)
+    {
+        Id = id;
+        Name = string.IsNullOrWhiteSpace(name) ? "Unnamed area" : name;
+        ChannelCount = channelCount;
+    }
+
+    public string Id { get; }
+    public string Name { get; }
+    public int? ChannelCount { get; }
+
+    public string DisplayName => ChannelCount is { } count
+        ? $"{Name} ({count} channel{(count == 1 ? "" : "s")})"
+        : Name;
+
+    public override string ToString() => DisplayName;
+}
+
+/// <summary>The lamp roles of one bridge, in the bridge order shown in the Hue tab.</summary>
+public sealed record HueBridgeLampSettings(string BridgeId, IReadOnlyList<HueLampAssignmentSetting> Assignments);
+
+/// <summary>
 /// What a lamp does:
 /// Auto      – shares the 8 Stage Kit positions with all other "Auto" lamps (folded in channel order)
 /// Light N   – shows exactly Stage Kit position N

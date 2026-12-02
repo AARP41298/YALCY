@@ -1,7 +1,6 @@
 using YALCY.Diagnostics;
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
 using System.Windows.Input;
@@ -14,16 +13,14 @@ namespace YALCY.ViewModels;
 
 public partial class MainWindowViewModel
 {
-    private List<HueLampAssignmentSetting> _savedHueLampAssignments = new();
-    private string _hueLampStatus = "Lamps: press \"Discover lamps\" to read the YARG entertainment area.";
     private string _hueStrobeIdleColor = HueColorHelper.DefaultStrobeIdleColor;
     private double _hueStrobeIdleBrightness = HueColorHelper.DefaultStrobeIdleBrightness;
     private IBrush _hueStrobeIdlePreview = Brushes.White;
+    private string _hueLampStatus = string.Empty;
 
-    public ICommand DiscoverHueLampsCommand { get; set; } = null!;
     public ICommand TestHueStrobeCommand { get; set; } = null!;
-    public ObservableCollection<HueLampViewModel> HueLamps { get; private set; } = new();
 
+    /// <summary>Strobe test feedback (the strobe test covers all bridges).</summary>
     public string HueLampStatus
     {
         get => _hueLampStatus;
@@ -73,93 +70,20 @@ public partial class MainWindowViewModel
 
     private void InitializeHueCollections()
     {
-        DiscoverHueLampsCommand = ReactiveCommand.CreateFromTask(() => HueTalker.DiscoverLampsAsync(this));
+        InitializeHueBridgeCommands();
         TestHueStrobeCommand = ReactiveCommand.CreateFromTask(() => HueTalker.TestStrobeAsync(this));
-
-        _savedHueLampAssignments = SettingsManager.HueLampAssignments
-            .Select(CloneHueAssignment)
-            .ToList();
 
         _hueStrobeIdleColor = HueColorHelper.NormalizeHex(SettingsManager.HueStrobeIdleColor)
                               ?? HueColorHelper.DefaultStrobeIdleColor;
         _hueStrobeIdleBrightness = Math.Clamp(SettingsManager.HueStrobeIdleBrightness, 0, 100);
         _hueStrobeIdlePreview = new SolidColorBrush(Color.Parse($"#{_hueStrobeIdleColor}"));
 
-        HueLamps = new ObservableCollection<HueLampViewModel>();
-        var ordered = _savedHueLampAssignments.OrderBy(a => a.ChannelId).ToList();
-        for (var i = 0; i < ordered.Count; i++)
-        {
-            var assignment = ordered[i];
-            HueLamps.Add(new HueLampViewModel(
-                new HueLampModel(assignment.ChannelId, assignment.Name, double.NaN, double.NaN),
-                assignment.Role,
-                OnHueLampAssignmentChanged,
-                IsAlternateRow(i)));
-        }
-
-        if (HueLamps.Count > 0)
-        {
-            HueLampStatus = $"Lamps: {HueLamps.Count} saved. Press \"Discover lamps\" after changing the area in the Hue app.";
-        }
-
         PushHueLampSettings();
-    }
-
-    public IReadOnlyList<HueLampAssignmentSetting> GetHueLampAssignments()
-    {
-        if (HueLamps.Count > 0)
-        {
-            return BuildHueAssignments(HueLamps);
-        }
-
-        return _savedHueLampAssignments.Select(CloneHueAssignment).ToList();
-    }
-
-    /// <summary>
-    /// Called by HueTalker after discovery. Keeps existing roles for channels that still exist.
-    /// </summary>
-    public void SetHueLamps(IReadOnlyList<HueLampModel> lamps)
-    {
-        var currentRoles = GetHueLampAssignments()
-            .GroupBy(a => a.ChannelId)
-            .ToDictionary(g => g.Key, g => g.First().Role);
-
-        var viewModels = lamps
-            .OrderBy(l => l.ChannelId)
-            .Select((lamp, index) =>
-            {
-                currentRoles.TryGetValue(lamp.ChannelId, out var role);
-                return new HueLampViewModel(lamp, role, OnHueLampAssignmentChanged, IsAlternateRow(index));
-            })
-            .ToList();
-
-        void Update()
-        {
-            HueLamps.Clear();
-            foreach (var lamp in viewModels)
-            {
-                HueLamps.Add(lamp);
-            }
-
-            _savedHueLampAssignments = BuildHueAssignments(HueLamps);
-            HueLampStatus = $"Lamps: found {HueLamps.Count} channel(s) in the YARG entertainment area.";
-            PushHueLampSettings();
-            SaveSettingsNow();
-        }
-
-        RunOnUiThread(Update);
     }
 
     public void SetHueLampStatus(string status)
     {
         RunOnUiThread(() => HueLampStatus = status);
-    }
-
-    private void OnHueLampAssignmentChanged()
-    {
-        _savedHueLampAssignments = BuildHueAssignments(HueLamps);
-        PushHueLampSettings();
-        SaveSettingsNow();
     }
 
     /// <summary>Writes Settings.json right away, so lamp roles survive a crash or a closed console.</summary>
@@ -180,34 +104,12 @@ public partial class MainWindowViewModel
     {
         // HueTalker is created before the settings are fed in, but guard anyway.
         HueTalker?.ApplyLampSettings(
-            GetHueLampAssignments(),
+            HueBridges.Select(b => new HueBridgeLampSettings(b.Id, b.GetLampAssignments())).ToList(),
             HueColorHelper.NormalizeHex(_hueStrobeIdleColor) ?? HueColorHelper.DefaultStrobeIdleColor,
             _hueStrobeIdleBrightness / 100.0);
     }
 
-    private static List<HueLampAssignmentSetting> BuildHueAssignments(IEnumerable<HueLampViewModel> lamps)
-    {
-        return lamps
-            .Select(l => new HueLampAssignmentSetting
-            {
-                ChannelId = l.ChannelId,
-                Name = l.Name,
-                Role = HueLampRoles.Normalize(l.SelectedRole)
-            })
-            .ToList();
-    }
-
-    private static HueLampAssignmentSetting CloneHueAssignment(HueLampAssignmentSetting a)
-    {
-        return new HueLampAssignmentSetting
-        {
-            ChannelId = a.ChannelId,
-            Name = a.Name ?? string.Empty,
-            Role = HueLampRoles.Normalize(a.Role)
-        };
-    }
-
-    private static void RunOnUiThread(Action action)
+    internal static void RunOnUiThread(Action action)
     {
         try
         {

@@ -247,7 +247,7 @@ public class App : Application
 
         try
         {
-            await mainViewModel.HueTalker.EnableHue(mainViewModel.HueEnabledSetting.IsEnabled, mainViewModel.HueBridgeIp, mainViewModel);
+            await mainViewModel.HueTalker.EnableHue(mainViewModel.HueEnabledSetting.IsEnabled, mainViewModel);
         }
         catch (Exception ex)
         {

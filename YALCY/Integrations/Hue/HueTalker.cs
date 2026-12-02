@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using HueApi;
+using HueApi.BridgeLocator;
 using HueApi.ColorConverters;
 using HueApi.Entertainment;
 using HueApi.Entertainment.Extensions;
@@ -19,18 +20,62 @@ using YALCY.Views.Components;
 
 namespace YALCY.Integrations.Hue;
 
+/// <summary>
+/// Streams the Stage Kit state to one or more Hue bridges. Every bridge streams its own chosen
+/// entertainment area; the lamps of all bridges together form one rig (Auto lamps share the
+/// 8 Stage Kit positions across bridges, strobe lamps flash on every bridge).
+/// </summary>
 public class HueTalker : IDisposable
 {
-    private static StreamingGroup? _streamingGroup;
-    private static EntertainmentLayer? _baseEntLayer;
-    private static EntertainmentLayer? _effectLayer;
-    private static HueResponse<EntertainmentConfiguration>? _entArea;
-    private StreamingHueClient? _client;
-    private CancellationTokenSource? _cancellationTokenSource;
+    private const string FooterName = "Hue";
+
+    /// <summary>Streaming state of one connected bridge.</summary>
+    private sealed class BridgeSession
+    {
+        public BridgeSession(string bridgeId, string displayName, string ip)
+        {
+            BridgeId = bridgeId;
+            DisplayName = displayName;
+            Ip = ip;
+        }
+
+        public string BridgeId { get; }
+        public string DisplayName { get; }
+        public string Ip { get; }
+        public StreamingHueClient? Client { get; set; }
+        public StreamingGroup? StreamingGroup { get; set; }
+        public EntertainmentLayer? BaseLayer { get; set; }
+        public EntertainmentLayer? EffectLayer { get; set; }
+        public CancellationTokenSource? Cancellation { get; set; }
+        public bool EntertainmentActive { get; set; }
+
+        public void Stop()
+        {
+            try
+            {
+                Cancellation?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            Cancellation?.Dispose();
+            Client?.Dispose();
+            Cancellation = null;
+            Client = null;
+        }
+    }
+
+    // Copy-on-write so the render paths can read it without locking.
+    private volatile BridgeSession[] _sessions = Array.Empty<BridgeSession>();
+    private readonly Dictionary<string, string> _bridgeErrors = new();
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
     private MainWindowViewModel? _mainViewModel;
+    private volatile bool _hueEnabled;
+    private bool _commandsSubscribed;
     private readonly ManualStrobeFlasher _manualStrobeFlasher = new(ex => AppLog.Write(LogLevel.Error, "Hue", $"Hue manual strobe error: {ex.Message}"));
 
-    public async Task EnableHue(bool isEnabled, string? bridgeIp, MainWindowViewModel? viewModel = null)
+    public async Task EnableHue(bool isEnabled, MainWindowViewModel? viewModel = null)
     {
         AppLog.Write(LogLevel.Debug, "Hue", "EnableHue called.");
 
@@ -47,159 +92,385 @@ public class HueTalker : IDisposable
 
         var mainViewModel = _mainViewModel;
 
-        if (isEnabled)
+        await _sessionGate.WaitAsync();
+        try
         {
+            // Always start from a clean slate, so enabling twice never streams twice.
+            StopAllSessions();
+
+            if (!isEnabled)
+            {
+                AppLog.Write(LogLevel.Information, "Hue", "Disabling Hue.");
+                _hueEnabled = false;
+                _manualStrobeFlasher.Stop(SetManualStrobeStateAsync);
+                UnsubscribeCommands();
+                StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Off);
+                foreach (var bridge in mainViewModel.HueBridges.ToList())
+                {
+                    bridge.Post(b => b.StreamingActiveStatus = "Streaming Active Status: Streaming is stopped");
+                }
+
+                return;
+            }
+
             AppLog.Write(LogLevel.Information, "Hue", "Enabling Hue.");
-            StatusFooter.UpdateStatus("Hue", IntegrationStatus.Connecting);
-            var (isValid, statusMessage) = Helpers.IpValidator(bridgeIp);
+            _hueEnabled = true;
+            StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Connecting);
 
-            mainViewModel.HueIpStatus = statusMessage;
-
-            if (!isValid)
+            var bridges = mainViewModel.HueBridges.ToList();
+            if (bridges.Count == 0)
             {
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                    $"Cannot enable Hue: '{bridgeIp}' is not a valid bridge IP address. Check the Hue bridge address in settings.");
+                StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Error,
+                    "Cannot enable Hue: no bridge is configured. Add a bridge in the Hue tab, enter its IP and register.");
                 return;
             }
 
-
-            _client = await CreateStreamingClientAsync(mainViewModel.HueBridgeIp, mainViewModel.HueAuthResult.Username, mainViewModel.HueAuthResult.StreamingClientKey);
-
-            if (_client == null)
-            {
-                mainViewModel.HueMessage = "Failed to create streaming client.";
-                return;
-            }
-
-            try
-            {
-                // Get the entertainment group
-                var all = await _client.LocalHueApi.GetEntertainmentConfigurationsAsync();
-                var group = all.Data.FirstOrDefault(g => g.Metadata?.Name.ToLower() == "yarg");
-
-                if (group == null)
-                {
-                    mainViewModel.HueEntertainmentGroupStatus = "Entertainment Group Status: No Entertainment Group found named 'YARG', use your Hue app to make it.";
-                    StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                        "The bridge has no entertainment group named 'YARG'. Create one in the Hue app and add your lights, then enable Hue again.");
-                    return;
-                }
-                else
-                {
-                    mainViewModel.HueEntertainmentGroupStatus = "Entertainment Group Status: Found 'YARG' entertainment group.";
-                }
-
-                // Create a streaming group
-                _streamingGroup = new StreamingGroup(group.Channels);
-
-                // Connect to the streaming group
-                await _client.ConnectAsync(group.Id);
-
-                // Initialize the CancellationTokenSource for ongoing operations
-                _cancellationTokenSource = new CancellationTokenSource();
-
-                // Create new base layer
-                _entArea = await _client.LocalHueApi.GetEntertainmentConfigurationAsync(group.Id);
-
-                mainViewModel.HueStreamingActiveStatus = (_entArea.Data.First().Status == EntertainmentConfigurationStatus.active ? "Streaming Active Status: Streaming is active" : "Streaming Active Status: Streaming is not active");
-
-                _baseEntLayer = _streamingGroup.GetNewLayer(isBaseLayer: true);
-                _effectLayer = _streamingGroup.GetNewLayer();
-
-                _baseEntLayer.SetState(_cancellationTokenSource.Token, new RGBColor("000000"), 0);
-                lock (_ledStateLock)
-                {
-                    RenderLeds();
-                    ApplyStrobeIdle();
-                }
-
-                LightingOutput.CommandReceived += SendRequest;
-
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Connected);
-                _streamingActive = true;
-
-                // YALCY only reacts to changes. Re-send the current cue/strobe so Hue doesn't wait for the next cue.
-                mainViewModel.UdpIntake.ReplayOutputState();
-
-                // Stream in the background. AutoUpdateAsync only returns when streaming stops; awaiting it here
-                // blocked YALCY's startup sequence, so the UDP intake (started after Hue) never came up.
-                var client = _client;
-                var streamingGroup = _streamingGroup;
-                var token = _cancellationTokenSource.Token;
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await client.AutoUpdateAsync(streamingGroup, token, 50, onlySendDirtyStates: false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Hue was switched off.
-                    }
-                    catch (Exception ex)
-                    {
-                        StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                            $"Entertainment streaming to bridge {bridgeIp} stopped unexpectedly: {ex.GetType().Name}: {ex.Message} Check bridge connectivity, then disable and re-enable Hue.");
-                    }
-                    finally
-                    {
-                        _streamingActive = false;
-                    }
-                });
-            }
-            catch (UnauthorizedAccessException)
-            {
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                    $"Bridge {bridgeIp} denied access while starting entertainment streaming. Press the bridge link button and register YALCY again.");
-                mainViewModel.HueStreamingClientStatus = $"Streaming Client Status: Streaming Client not created. Unauthorized access. Remember to push the link button on the bridge before registering!";
-
-                // Reset the HueAuthResult in case it's invalid
-                mainViewModel.HueAuthResult.Username = "";
-                mainViewModel.HueAuthResult.StreamingClientKey = "";
-                mainViewModel.HueAuthResult.Ip = "";
-            }
-            catch (NullReferenceException ex)
-            {
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                    $"Hue streaming initialization encountered missing data: {ex.Message} Check bridge registration and entertainment-group configuration; if both are valid, this may be a YALCY bug.");
-                mainViewModel.HueStreamingClientStatus = "Streaming client status: Initialize streaming client failed: YALCY probably isn't registered with the bridge. Try registering again and remember to push the link button on the bridge first!";
-                mainViewModel.HueEntertainmentGroupStatus = "Entertainment Group Status: Can't get entertainment group without a streaming client!";
-                mainViewModel.HueStreamingActiveStatus = "Streaming is not active";
-            }
-            catch (HueEntertainmentException ex)
-            {
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                    $"Could not start Hue entertainment output: {ex.Message} Check that the bridge has an entertainment group named 'YARG' with lights assigned.");
-                mainViewModel.HueEntertainmentGroupStatus = "Entertainment Group Status: No Entertainment Group found. Create one in your Phillips Hue app and name it YARG.";
-            }
-            catch (Exception ex)
-            {
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                    $"Could not initialize entertainment streaming on bridge {bridgeIp}: {ex.GetType().Name}: {ex.Message}");
-                mainViewModel.HueMessage = $"Error: {ex.Message}";
-            }
+            await Task.WhenAll(bridges.Where(b => b.IsEnabled).Select(b => StartBridgeAsync(b, mainViewModel)));
+            AfterSessionsChanged(mainViewModel);
         }
-        else
+        finally
         {
-            AppLog.Write(LogLevel.Information, "Hue", "Disabling Hue.");
-            _streamingActive = false;
-            // Cancel any ongoing operations
-            _manualStrobeFlasher.Stop(SetManualStrobeStateAsync);
-            _cancellationTokenSource?.Cancel();
-
-            // Remove event handlers
-            LightingOutput.CommandReceived -= SendRequest;
-            StatusFooter.UpdateStatus("Hue", IntegrationStatus.Off);
-
-            // Dispose of the client and cancellation token
-            _cancellationTokenSource?.Dispose();
-            _client?.Dispose();
-
-            mainViewModel.HueStreamingActiveStatus = "Streaming Active Status: Streaming is stopped";
+            _sessionGate.Release();
         }
     }
 
-    public async Task RegisterHueBridgeAsync(string? bridgeIp, MainWindowViewModel? viewModel = null)
+    /// <summary>
+    /// Restarts (or stops) the stream of one bridge after it was paired, unpaired, enabled or disabled,
+    /// leaving the other bridges alone. Does nothing while Hue output is off.
+    /// </summary>
+    public async Task RefreshBridgeAsync(HueBridgeViewModel bridge)
+    {
+        var mainViewModel = _mainViewModel;
+        if (!_hueEnabled || mainViewModel == null)
+        {
+            return;
+        }
+
+        await _sessionGate.WaitAsync();
+        try
+        {
+            RemoveSession(bridge.Id);
+            if (bridge.IsEnabled && mainViewModel.HueBridges.Contains(bridge))
+            {
+                await StartBridgeAsync(bridge, mainViewModel);
+            }
+            else
+            {
+                bridge.Post(b => b.StreamingActiveStatus = "Streaming Active Status: Streaming is stopped");
+            }
+
+            AfterSessionsChanged(mainViewModel);
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    /// <summary>Stops the stream of a bridge that was removed.</summary>
+    public async Task StopBridgeAsync(string bridgeId)
+    {
+        await _sessionGate.WaitAsync();
+        try
+        {
+            RemoveSession(bridgeId);
+            if (_hueEnabled && _mainViewModel != null)
+            {
+                AfterSessionsChanged(_mainViewModel);
+            }
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    /// <summary>Connects one bridge and adds it to the running sessions. Must hold _sessionGate.</summary>
+    private async Task<bool> StartBridgeAsync(HueBridgeViewModel bridge, MainWindowViewModel mainViewModel)
+    {
+        var name = bridge.DisplayName;
+        var bridgeIp = bridge.Ip?.Trim();
+        lock (_bridgeErrors)
+        {
+            _bridgeErrors.Remove(bridge.Id);
+        }
+
+        var (isValid, statusMessage) = Helpers.IpValidator(bridgeIp);
+        bridge.Post(b =>
+        {
+            b.IpStatus = statusMessage;
+            b.Message = string.Empty;
+        });
+
+        if (!isValid)
+        {
+            ReportBridgeError(bridge, $"Cannot start {name}: '{bridgeIp}' is not a valid bridge IP address. Check the bridge address in the Hue tab.");
+            return false;
+        }
+
+        if (!bridge.IsRegistered)
+        {
+            bridge.Post(b => b.StreamingClientStatus = "Streaming Client Status: Not paired. Press the bridge link button, then Register.");
+            ReportBridgeError(bridge, $"Cannot start {name}: YALCY is not paired with bridge {bridgeIp}. Press its link button and register.");
+            return false;
+        }
+
+        var client = await CreateStreamingClientAsync(bridge, bridgeIp!);
+        if (client == null)
+        {
+            bridge.Post(b => b.Message = "Failed to create streaming client.");
+            return false;
+        }
+
+        var session = new BridgeSession(bridge.Id, name, bridgeIp!) { Client = client };
+
+        try
+        {
+            // Get the chosen entertainment group (or the one named "YARG" if none was chosen)
+            var all = await client.LocalHueApi.GetEntertainmentConfigurationsAsync();
+            var group = ResolveArea(all.Data, bridge.EntertainmentAreaId);
+
+            // Fill the area picker from the same answer. Only when the choice is already settled,
+            // so the picker can't start a restart of this bridge while it is being started.
+            if (group != null)
+            {
+                bridge.SetEntertainmentAreas(all.Data
+                    .Select(c => new HueEntertainmentAreaOption(c.Id.ToString(), c.Metadata?.Name ?? string.Empty, c.Channels?.Count))
+                    .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList());
+            }
+
+            if (group == null)
+            {
+                var missing = DescribeWantedArea(bridge);
+                bridge.Post(b => b.EntertainmentGroupStatus = $"Entertainment Group Status: {missing} not found. Choose an area with \"Refresh areas\" or create one in the Hue app.");
+                session.Stop();
+                ReportBridgeError(bridge,
+                    $"{name} ({bridgeIp}): {missing} was not found. Choose an entertainment area in the Hue tab (Refresh areas), then enable Hue again.");
+                return false;
+            }
+
+            var groupName = group.Metadata?.Name ?? "Unnamed area";
+            bridge.Post(b => b.EntertainmentGroupStatus = $"Entertainment Group Status: Found '{groupName}' entertainment group.");
+
+            session.StreamingGroup = new StreamingGroup(group.Channels);
+            await client.ConnectAsync(group.Id);
+            session.Cancellation = new CancellationTokenSource();
+
+            var entArea = await client.LocalHueApi.GetEntertainmentConfigurationAsync(group.Id);
+            session.EntertainmentActive = entArea.Data.First().Status == EntertainmentConfigurationStatus.active;
+            bridge.Post(b => b.StreamingActiveStatus = session.EntertainmentActive
+                ? "Streaming Active Status: Streaming is active"
+                : "Streaming Active Status: Streaming is not active");
+
+            session.BaseLayer = session.StreamingGroup.GetNewLayer(isBaseLayer: true);
+            session.EffectLayer = session.StreamingGroup.GetNewLayer();
+            session.BaseLayer.SetState(session.Cancellation.Token, new RGBColor("000000"), 0);
+
+            lock (_ledStateLock)
+            {
+                _sessions = _sessions.Append(session).ToArray();
+                RenderLeds();
+                if (!_strobeRunning)
+                {
+                    ApplyStrobeIdle();
+                }
+            }
+
+            // Stream in the background. AutoUpdateAsync only returns when streaming stops; awaiting it here
+            // blocked YALCY's startup sequence, so the UDP intake (started after Hue) never came up.
+            var streamingGroup = session.StreamingGroup;
+            var token = session.Cancellation.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await client.AutoUpdateAsync(streamingGroup, token, 50, onlySendDirtyStates: false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Hue or this bridge was switched off.
+                }
+                catch (Exception ex)
+                {
+                    ReportBridgeError(bridge,
+                        $"Entertainment streaming to {name} ({bridgeIp}) stopped unexpectedly: {ex.GetType().Name}: {ex.Message} Check bridge connectivity, then disable and re-enable Hue.");
+                }
+                finally
+                {
+                    lock (_ledStateLock)
+                    {
+                        _sessions = _sessions.Where(s => s != session).ToArray();
+                    }
+
+                    if (!token.IsCancellationRequested)
+                    {
+                        bridge.Post(b => b.StreamingActiveStatus = "Streaming Active Status: Streaming stopped");
+                    }
+                }
+            });
+
+            AppLog.Write(LogLevel.Information, "Hue", $"Streaming to {name} ({bridgeIp}) with {group.Channels.Count} channel(s).");
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            session.Stop();
+            bridge.Post(b => b.StreamingClientStatus = "Streaming Client Status: Streaming Client not created. Unauthorized access. Remember to push the link button on the bridge before registering!");
+            ReportBridgeError(bridge,
+                $"{name} ({bridgeIp}) denied access while starting entertainment streaming. Press the bridge link button and register YALCY again.");
+
+            // The stored credentials are invalid; clear them so Register pairs again.
+            bridge.ClearCredentials();
+        }
+        catch (NullReferenceException ex)
+        {
+            session.Stop();
+            bridge.Post(b =>
+            {
+                b.StreamingClientStatus = "Streaming client status: Initialize streaming client failed: YALCY probably isn't registered with the bridge. Try registering again and remember to push the link button on the bridge first!";
+                b.EntertainmentGroupStatus = "Entertainment Group Status: Can't get entertainment group without a streaming client!";
+                b.StreamingActiveStatus = "Streaming is not active";
+            });
+            ReportBridgeError(bridge,
+                $"Hue streaming initialization for {name} encountered missing data: {ex.Message} Check bridge registration and entertainment-group configuration; if both are valid, this may be a YALCY bug.");
+        }
+        catch (HueEntertainmentException ex)
+        {
+            session.Stop();
+            bridge.Post(b => b.EntertainmentGroupStatus = "Entertainment Group Status: Could not start the entertainment area. Check it in your Philips Hue app.");
+            ReportBridgeError(bridge,
+                $"Could not start Hue entertainment output on {name}: {ex.Message} Check that the chosen entertainment area exists and has lights assigned.");
+        }
+        catch (Exception ex)
+        {
+            session.Stop();
+            bridge.Post(b => b.Message = $"Error: {ex.Message}");
+            ReportBridgeError(bridge,
+                $"Could not initialize entertainment streaming on {name} ({bridgeIp}): {ex.GetType().Name}: {ex.Message}");
+        }
+
+        return false;
+    }
+
+    /// <summary>Subscribes to lighting commands and updates the footer after sessions started or stopped.</summary>
+    private void AfterSessionsChanged(MainWindowViewModel mainViewModel)
+    {
+        var sessions = _sessions;
+        if (sessions.Length > 0 && !_commandsSubscribed)
+        {
+            LightingOutput.CommandReceived += SendRequest;
+            _commandsSubscribed = true;
+        }
+        else if (sessions.Length == 0)
+        {
+            _manualStrobeFlasher.Stop(SetManualStrobeStateAsync);
+            UnsubscribeCommands();
+        }
+
+        UpdateFooter(mainViewModel);
+
+        if (sessions.Length > 0)
+        {
+            // YALCY only reacts to changes. Re-send the current cue/strobe so Hue doesn't wait for the next cue.
+            mainViewModel.UdpIntake.ReplayOutputState();
+        }
+    }
+
+    private void UpdateFooter(MainWindowViewModel mainViewModel)
+    {
+        if (!_hueEnabled)
+        {
+            StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Off);
+            return;
+        }
+
+        var bridgeIds = mainViewModel.HueBridges.Where(b => b.IsEnabled).Select(b => b.Id).ToHashSet();
+        int errorCount;
+        lock (_bridgeErrors)
+        {
+            // Forget errors of bridges that were removed or disabled since.
+            foreach (var staleId in _bridgeErrors.Keys.Where(id => !bridgeIds.Contains(id)).ToList())
+            {
+                _bridgeErrors.Remove(staleId);
+            }
+
+            errorCount = _bridgeErrors.Count;
+        }
+
+        if (errorCount > 0)
+        {
+            // The detail of each failure was already logged by ReportBridgeError.
+            StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Error);
+        }
+        else if (_sessions.Length > 0)
+        {
+            StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Connected);
+        }
+        else
+        {
+            StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Error,
+                "Hue is on, but no bridge is enabled. Enable a paired bridge in the Hue tab.");
+        }
+    }
+
+    private void ReportBridgeError(HueBridgeViewModel bridge, string detail)
+    {
+        lock (_bridgeErrors)
+        {
+            _bridgeErrors[bridge.Id] = detail;
+        }
+
+        StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Error, detail);
+    }
+
+    private void RemoveSession(string bridgeId)
+    {
+        BridgeSession[] removed;
+        lock (_ledStateLock)
+        {
+            removed = _sessions.Where(s => s.BridgeId == bridgeId).ToArray();
+            _sessions = _sessions.Where(s => s.BridgeId != bridgeId).ToArray();
+        }
+
+        lock (_bridgeErrors)
+        {
+            _bridgeErrors.Remove(bridgeId);
+        }
+
+        foreach (var session in removed)
+        {
+            session.Stop();
+        }
+    }
+
+    private void StopAllSessions()
+    {
+        BridgeSession[] removed;
+        lock (_ledStateLock)
+        {
+            removed = _sessions;
+            _sessions = Array.Empty<BridgeSession>();
+        }
+
+        lock (_bridgeErrors)
+        {
+            _bridgeErrors.Clear();
+        }
+
+        foreach (var session in removed)
+        {
+            session.Stop();
+        }
+    }
+
+    private void UnsubscribeCommands()
+    {
+        LightingOutput.CommandReceived -= SendRequest;
+        _commandsSubscribed = false;
+    }
+
+    public async Task RegisterHueBridgeAsync(HueBridgeViewModel bridge, MainWindowViewModel? viewModel = null)
     {
         if (viewModel != null)
         {
@@ -213,85 +484,97 @@ public class HueTalker : IDisposable
         }
 
         var mainViewModel = _mainViewModel;
-
+        var bridgeIp = bridge.Ip?.Trim();
         var (isValid, statusMessage) = Helpers.IpValidator(bridgeIp);
-
-        mainViewModel.HueIpStatus = statusMessage;
+        bridge.IpStatus = statusMessage;
 
         if (!isValid)
         {
-            StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                $"Cannot register Hue: '{bridgeIp}' is not a valid bridge IP address. Check the bridge address in settings.");
+            StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Error,
+                $"Cannot register {bridge.DisplayName}: '{bridgeIp}' is not a valid bridge IP address. Check the bridge address in the Hue tab.");
             return;
         }
 
-        if (string.IsNullOrEmpty(mainViewModel.HueAuthResult.Username) && string.IsNullOrEmpty(mainViewModel.HueAuthResult.StreamingClientKey) &&
-            string.IsNullOrEmpty(mainViewModel.HueAuthResult.Ip))
+        var duplicate = mainViewModel.HueBridges.FirstOrDefault(b =>
+            b != bridge && string.Equals(b.Ip?.Trim(), bridgeIp, StringComparison.OrdinalIgnoreCase));
+        if (duplicate != null)
+        {
+            bridge.RegisterStatus = $"Registering Status: {duplicate.DisplayName} already uses {bridgeIp}. Each bridge can only be added once.";
+            return;
+        }
+
+        if (!bridge.IsRegistered)
         {
             try
             {
-                mainViewModel.HueRegisterStatus = "Registering Status: Registering with the bridge... (Up to 30 seconds)";
-                mainViewModel.HueAuthResult = await LocalHueApi.RegisterAsync(mainViewModel.HueBridgeIp, "YALCY", "YACLY-DEVICE", true);
+                bridge.RegisterStatus = "Registering Status: Registering with the bridge... (Up to 30 seconds)";
+                var result = await LocalHueApi.RegisterAsync(bridgeIp!, "YALCY", "YACLY-DEVICE", true);
+                if (result == null || string.IsNullOrWhiteSpace(result.Username) || string.IsNullOrWhiteSpace(result.StreamingClientKey))
+                {
+                    bridge.RegisterStatus = "Registering Status: The bridge did not return streaming credentials. Check that the bridge supports entertainment streaming.";
+                    return;
+                }
+
+                bridge.SetCredentials(result.Username, result.StreamingClientKey);
+                bridge.RegisterStatus = "Registering Status: Registered with the bridge.";
             }
             catch (LinkButtonNotPressedException ex)
             {
-                mainViewModel.HueRegisterStatus = $"Registering Status: Link button not pressed exception: {ex.Message}";
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                    $"Registration with bridge {bridgeIp} failed because its link button was not pressed: {ex.Message} Press the physical link button, then register again.");
+                bridge.RegisterStatus = $"Registering Status: Link button not pressed exception: {ex.Message}";
+                StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Error,
+                    $"Registration with {bridge.DisplayName} ({bridgeIp}) failed because its link button was not pressed: {ex.Message} Press the physical link button, then register again.");
+                return;
             }
             catch (Exception ex)
             {
-                mainViewModel.HueRegisterStatus = $"Registering Status: Probably wrong bridge IP address: {ex.Message}";
-                StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                    $"Could not register with bridge {bridgeIp}: {ex.GetType().Name}: {ex.Message} Check the bridge IP and network connectivity.");
+                bridge.RegisterStatus = $"Registering Status: Probably wrong bridge IP address: {ex.Message}";
+                StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Error,
+                    $"Could not register with {bridge.DisplayName} ({bridgeIp}): {ex.GetType().Name}: {ex.Message} Check the bridge IP and network connectivity.");
+                return;
             }
         }
         else
         {
-            mainViewModel.HueRegisterStatus = "Registering Status: Already registered with the bridge";
+            bridge.RegisterStatus = "Registering Status: Already registered with the bridge";
         }
 
-        await EnableHue(mainViewModel.HueEnabledSetting.IsEnabled, bridgeIp, mainViewModel);
+        await LoadEntertainmentAreasAsync(bridge);
+
+        await RefreshBridgeAsync(bridge);
     }
 
-    private async Task<StreamingHueClient?> CreateStreamingClientAsync(string? bridgeIp, string username, string streamingClientKey)
+    private async Task<StreamingHueClient?> CreateStreamingClientAsync(HueBridgeViewModel bridge, string bridgeIp)
     {
         try
         {
-            if (_mainViewModel == null) return null;
-            _mainViewModel.HueStreamingClientStatus = "Streaming Client Status: Attempting to create streaming client...";
+            bridge.Post(b => b.StreamingClientStatus = "Streaming Client Status: Attempting to create streaming client...");
 
             var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25)); // Set timeout
-            var client = await Task.Run(() => new StreamingHueClient(bridgeIp, username, streamingClientKey), cts.Token);
+            var client = await Task.Run(() => new StreamingHueClient(bridgeIp, bridge.Username, bridge.StreamingClientKey), cts.Token);
 
-            _mainViewModel.HueStreamingClientStatus = "Streaming Client Status: Streaming Client created.";
+            bridge.Post(b => b.StreamingClientStatus = "Streaming Client Status: Streaming Client created.");
             return client;
         }
         catch (OperationCanceledException)
         {
-            if (_mainViewModel != null)
-            {
-                _mainViewModel.HueStreamingClientStatus = "Streaming Client Status: Operation timed out.";
-            }
-            StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                $"Creating the streaming client for bridge {bridgeIp} timed out after 25 seconds. Check that the bridge is powered on and reachable.");
+            bridge.Post(b => b.StreamingClientStatus = "Streaming Client Status: Operation timed out.");
+            ReportBridgeError(bridge,
+                $"Creating the streaming client for {bridge.DisplayName} ({bridgeIp}) timed out after 25 seconds. Check that the bridge is powered on and reachable.");
             return null;
         }
         catch (Exception e)
         {
-            if (_mainViewModel != null)
-            {
-                _mainViewModel.HueStreamingClientStatus = $"Streaming Client Status: Error - {e.Message}";
-            }
-            StatusFooter.UpdateStatus("Hue", IntegrationStatus.Error,
-                $"Could not create the streaming client for bridge {bridgeIp}: {e.GetType().Name}: {e.Message} Check bridge registration and connection settings.");
+            bridge.Post(b => b.StreamingClientStatus = $"Streaming Client Status: Error - {e.Message}");
+            ReportBridgeError(bridge,
+                $"Could not create the streaming client for {bridge.DisplayName} ({bridgeIp}): {e.GetType().Name}: {e.Message} Check bridge registration and connection settings.");
             return null;
         }
     }
 
     private void SendRequest(LightingCommand commandId, byte parameter)
     {
-        if (_entArea != null && _entArea.Data.First().Status != EntertainmentConfigurationStatus.active)
+        var sessions = _sessions;
+        if (sessions.Length == 0 || !sessions.Any(s => s.EntertainmentActive))
         {
             return;
         }
@@ -352,19 +635,18 @@ public class HueTalker : IDisposable
     private byte _yellowMask;
     private byte _redMask;
     private bool _strobeRunning;
-    private volatile bool _streamingActive;
     private volatile bool _testStrobeActive;
     private int _testStrobeRunning;
 
     /// <summary>
-    /// Flashes the strobe lamps (or all lamps if none are assigned) for 3 seconds at a fixed 120 BPM,
-    /// independent of the game and of the strobe mode setting.
+    /// Flashes the strobe lamps (or all lamps if none are assigned) on every streaming bridge for 3 seconds
+    /// at a fixed 120 BPM, independent of the game and of the strobe mode setting.
     /// </summary>
     public async Task TestStrobeAsync(MainWindowViewModel viewModel)
     {
-        if (!_streamingActive || _baseEntLayer == null)
+        if (_sessions.Length == 0)
         {
-            viewModel.SetHueLampStatus("Strobe test: Hue is not streaming. Turn Hue on and wait for 'Streaming is active'.");
+            viewModel.SetHueLampStatus("Strobe test: no bridge is streaming. Turn Hue on and wait for 'Streaming is active'.");
             return;
         }
 
@@ -400,38 +682,58 @@ public class HueTalker : IDisposable
     private sealed class LampSettingsSnapshot
     {
         public static readonly LampSettingsSnapshot Empty =
-            new(new Dictionary<int, string>(), HueColorHelper.DefaultStrobeIdleColor, 0);
+            new(new Dictionary<(string, int), string>(), new Dictionary<string, int>(), HueColorHelper.DefaultStrobeIdleColor, 0);
 
-        public LampSettingsSnapshot(IReadOnlyDictionary<int, string> roles, string idleColor, double idleBrightness)
+        public LampSettingsSnapshot(
+            IReadOnlyDictionary<(string BridgeId, int ChannelId), string> roles,
+            IReadOnlyDictionary<string, int> bridgeOrder,
+            string idleColor,
+            double idleBrightness)
         {
             Roles = roles;
+            BridgeOrder = bridgeOrder;
             IdleColor = idleColor;
             IdleBrightness = idleBrightness;
         }
 
-        public IReadOnlyDictionary<int, string> Roles { get; }
+        public IReadOnlyDictionary<(string BridgeId, int ChannelId), string> Roles { get; }
+        public IReadOnlyDictionary<string, int> BridgeOrder { get; }
         public string IdleColor { get; }
         public double IdleBrightness { get; }
 
-        public string RoleFor(int channelId)
+        public string RoleFor(string bridgeId, int channelId)
         {
-            return Roles.TryGetValue(channelId, out var role) ? role : HueLampRoles.Auto;
+            return Roles.TryGetValue((bridgeId, channelId), out var role) ? role : HueLampRoles.Auto;
+        }
+
+        public int OrderOf(string bridgeId)
+        {
+            return BridgeOrder.TryGetValue(bridgeId, out var order) ? order : int.MaxValue;
         }
     }
 
     private volatile LampSettingsSnapshot _lampSettings = LampSettingsSnapshot.Empty;
 
     /// <summary>
-    /// Receives lamp roles and the strobe idle state from the UI. Safe to call at any time, also while streaming.
+    /// Receives lamp roles (per bridge, in display order) and the strobe idle state from the UI.
+    /// Safe to call at any time, also while streaming.
     /// </summary>
-    public void ApplyLampSettings(IEnumerable<HueLampAssignmentSetting> assignments, string idleColorHex, double idleBrightness)
+    public void ApplyLampSettings(IReadOnlyList<HueBridgeLampSettings> bridges, string idleColorHex, double idleBrightness)
     {
-        var roles = assignments
-            .GroupBy(a => a.ChannelId)
-            .ToDictionary(g => g.Key, g => HueLampRoles.Normalize(g.First().Role));
+        var roles = new Dictionary<(string, int), string>();
+        var order = new Dictionary<string, int>();
+        for (var i = 0; i < bridges.Count; i++)
+        {
+            order.TryAdd(bridges[i].BridgeId, i);
+            foreach (var assignment in bridges[i].Assignments)
+            {
+                roles.TryAdd((bridges[i].BridgeId, assignment.ChannelId), HueLampRoles.Normalize(assignment.Role));
+            }
+        }
 
         _lampSettings = new LampSettingsSnapshot(
             roles,
+            order,
             HueColorHelper.NormalizeHex(idleColorHex) ?? HueColorHelper.DefaultStrobeIdleColor,
             Math.Clamp(idleBrightness, 0, 1));
 
@@ -440,7 +742,10 @@ public class HueTalker : IDisposable
             if (HasDedicatedStrobeLamps())
             {
                 // With dedicated strobe lamps the "flash everything" layer must not cover the pattern lamps.
-                _effectLayer?.SetState(CancellationToken.None, new RGBColor("000000"), 0);
+                foreach (var session in _sessions)
+                {
+                    session.EffectLayer?.SetState(CancellationToken.None, new RGBColor("000000"), 0);
+                }
             }
 
             RenderLeds();
@@ -451,34 +756,43 @@ public class HueTalker : IDisposable
         }
     }
 
+    /// <summary>All lights of all streaming bridges, in bridge display order, then channel order.</summary>
+    private IEnumerable<(BridgeSession Session, EntertainmentLight Light)> AllLights()
+    {
+        var settings = _lampSettings;
+        return _sessions
+            .Where(s => s.BaseLayer != null)
+            .OrderBy(s => settings.OrderOf(s.BridgeId))
+            .SelectMany(s => s.BaseLayer!.OrderBy(l => l.Id).Select(l => (s, l)));
+    }
+
     private bool HasDedicatedStrobeLamps()
     {
-        var layer = _baseEntLayer;
         var settings = _lampSettings;
-        return layer != null && layer.Any(light => settings.RoleFor(light.Id) == HueLampRoles.Strobe);
+        return AllLights().Any(x => settings.RoleFor(x.Session.BridgeId, x.Light.Id) == HueLampRoles.Strobe);
     }
 
     /// <summary>
-    /// Renders the Stage Kit LED state onto all pattern lamps.
-    /// "Auto" lamps share the 8 positions (folded in channel order, e.g. 4 lamps: 1+5, 2+6, 3+7, 4+8),
+    /// Renders the Stage Kit LED state onto all pattern lamps of all bridges.
+    /// "Auto" lamps share the 8 positions (folded in bridge order, then channel order, e.g. 4 lamps: 1+5, 2+6, 3+7, 4+8),
     /// "Light N" / "Lights N+M" lamps show exactly those positions, strobe and off lamps are skipped here.
     /// Must be called while holding _ledStateLock.
     /// </summary>
     private void RenderLeds()
     {
-        var layer = _baseEntLayer;
-        if (layer == null)
+        var settings = _lampSettings;
+        var lights = AllLights().ToList();
+        if (lights.Count == 0)
         {
             return;
         }
 
-        var settings = _lampSettings;
-        var lights = layer.OrderBy(x => x.Id).ToList();
-        var autoLights = lights.Where(l => settings.RoleFor(l.Id) == HueLampRoles.Auto).ToList();
+        var autoCount = lights.Count(x => settings.RoleFor(x.Session.BridgeId, x.Light.Id) == HueLampRoles.Auto);
+        var autoIndex = 0;
 
-        foreach (var light in lights)
+        foreach (var (session, light) in lights)
         {
-            var role = settings.RoleFor(light.Id);
+            var role = settings.RoleFor(session.BridgeId, light.Id);
             if (role == HueLampRoles.Strobe)
             {
                 continue;
@@ -493,8 +807,6 @@ public class HueTalker : IDisposable
             byte positions;
             if (!HueLampRoles.TryGetFixedPositions(role, out positions))
             {
-                var autoIndex = autoLights.IndexOf(light);
-                var autoCount = autoLights.Count;
                 positions = 0;
                 if (autoCount <= 8)
                 {
@@ -507,6 +819,8 @@ public class HueTalker : IDisposable
                 {
                     positions = (byte)(1 << (autoIndex % 8));
                 }
+
+                autoIndex++;
             }
 
             var (r, g, b, isActive) = LightingColorBlender.BlendPod(
@@ -522,16 +836,13 @@ public class HueTalker : IDisposable
     /// <summary>Puts dedicated strobe lamps into their idle colour/brightness. Must hold _ledStateLock.</summary>
     private void ApplyStrobeIdle()
     {
-        var layer = _baseEntLayer;
-        if (layer == null)
-        {
-            return;
-        }
-
         var settings = _lampSettings;
-        foreach (var light in layer.Where(l => settings.RoleFor(l.Id) == HueLampRoles.Strobe))
+        foreach (var (session, light) in AllLights())
         {
-            light.SetState(CancellationToken.None, new RGBColor(settings.IdleColor), settings.IdleBrightness);
+            if (settings.RoleFor(session.BridgeId, light.Id) == HueLampRoles.Strobe)
+            {
+                light.SetState(CancellationToken.None, new RGBColor(settings.IdleColor), settings.IdleBrightness);
+            }
         }
     }
 
@@ -576,54 +887,110 @@ public class HueTalker : IDisposable
             isOn = false;
         }
 
+        var color = new RGBColor(isOn ? "FFFFFF" : "000000");
+        var brightness = isOn ? 1 : 0;
+
         lock (_ledStateLock)
         {
             if (HasDedicatedStrobeLamps())
             {
                 var settings = _lampSettings;
-                foreach (var light in _baseEntLayer!.Where(l => settings.RoleFor(l.Id) == HueLampRoles.Strobe))
+                foreach (var (session, light) in AllLights())
                 {
-                    light.SetState(CancellationToken.None, new RGBColor(isOn ? "FFFFFF" : "000000"), isOn ? 1 : 0);
+                    if (settings.RoleFor(session.BridgeId, light.Id) == HueLampRoles.Strobe)
+                    {
+                        light.SetState(CancellationToken.None, color, brightness);
+                    }
                 }
 
                 return Task.CompletedTask;
             }
 
-            var layer = _effectLayer ?? _baseEntLayer;
-            layer?.SetState(CancellationToken.None, new RGBColor(isOn ? "FFFFFF" : "000000"), isOn ? 1 : 0);
+            foreach (var session in _sessions)
+            {
+                var layer = session.EffectLayer ?? session.BaseLayer;
+                layer?.SetState(CancellationToken.None, color, brightness);
+            }
         }
 
         return Task.CompletedTask;
     }
 
     /// <summary>
-    /// Reads the channels of the "YARG" entertainment area and resolves a readable name per channel
-    /// (entertainment service -> owning device -> device name). Does not need streaming to be active.
+    /// Picks the entertainment area by its saved id. Without a saved choice, falls back to the area named "YARG"
+    /// (what YALCY always used before areas could be chosen).
     /// </summary>
-    public async Task DiscoverLampsAsync(MainWindowViewModel viewModel)
+    private static EntertainmentConfiguration? ResolveArea(IEnumerable<EntertainmentConfiguration> areas, string? areaId)
     {
-        _mainViewModel ??= viewModel;
-
-        var ip = viewModel.HueBridgeIp;
-        var username = viewModel.HueAuthResult?.Username;
-        if (string.IsNullOrWhiteSpace(ip) || string.IsNullOrWhiteSpace(username))
+        if (!string.IsNullOrWhiteSpace(areaId))
         {
-            viewModel.SetHueLampStatus("Lamps: register with the bridge first (IP + link button).");
+            return areas.FirstOrDefault(a => string.Equals(a.Id.ToString(), areaId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return areas.FirstOrDefault(a => string.Equals(a.Metadata?.Name, "yarg", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string DescribeWantedArea(HueBridgeViewModel bridge)
+    {
+        var selected = bridge.SelectedEntertainmentArea;
+        return selected != null ? $"the entertainment area '{selected.Name}'" : "an entertainment area named 'YARG'";
+    }
+
+    /// <summary>Lists the entertainment areas of one bridge for the area picker. Does not need streaming.</summary>
+    public async Task LoadEntertainmentAreasAsync(HueBridgeViewModel bridge)
+    {
+        var ip = bridge.Ip?.Trim();
+        if (string.IsNullOrWhiteSpace(ip) || !bridge.IsRegistered)
+        {
+            bridge.Post(b => b.AreaStatus = "Area: register with the bridge first (IP + link button).");
             return;
         }
 
         try
         {
-            viewModel.SetHueLampStatus("Lamps: reading entertainment areas from the bridge...");
+            bridge.Post(b => b.AreaStatus = "Area: reading entertainment areas from the bridge...");
+            var api = new LocalHueApi(ip, bridge.Username);
+            var configurations = await api.GetEntertainmentConfigurationsAsync();
+            var areas = configurations.Data
+                .Select(c => new HueEntertainmentAreaOption(c.Id.ToString(), c.Metadata?.Name ?? string.Empty, c.Channels?.Count))
+                .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            bridge.SetEntertainmentAreas(areas);
+        }
+        catch (Exception ex)
+        {
+            bridge.Post(b => b.AreaStatus = $"Area: could not read areas: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Reads the channels of the chosen entertainment area of one bridge and resolves a readable name per channel
+    /// (entertainment service -> owning device -> device name). Does not need streaming to be active.
+    /// </summary>
+    public async Task DiscoverLampsAsync(HueBridgeViewModel bridge, MainWindowViewModel viewModel)
+    {
+        _mainViewModel ??= viewModel;
+
+        var ip = bridge.Ip?.Trim();
+        var username = bridge.Username;
+        if (string.IsNullOrWhiteSpace(ip) || string.IsNullOrWhiteSpace(username))
+        {
+            bridge.Post(b => b.LampStatus = "Lamps: register with the bridge first (IP + link button).");
+            return;
+        }
+
+        try
+        {
+            bridge.Post(b => b.LampStatus = "Lamps: reading entertainment areas from the bridge...");
             var api = new LocalHueApi(ip, username);
 
             var configurations = await api.GetEntertainmentConfigurationsAsync();
-            var area = configurations.Data.FirstOrDefault(c =>
-                string.Equals(c.Metadata?.Name, "yarg", StringComparison.OrdinalIgnoreCase));
+            var area = ResolveArea(configurations.Data, bridge.EntertainmentAreaId);
 
             if (area == null)
             {
-                viewModel.SetHueLampStatus("Lamps: no entertainment area named 'YARG' found. Create it in the Hue app.");
+                var missing = DescribeWantedArea(bridge);
+                bridge.Post(b => b.LampStatus = $"Lamps: {missing} not found. Choose an area with \"Refresh areas\" or create one in the Hue app.");
                 return;
             }
 
@@ -661,19 +1028,71 @@ public class HueTalker : IDisposable
                 }
             }
 
-            viewModel.SetHueLamps(lamps);
+            bridge.SetLamps(lamps);
         }
         catch (Exception ex)
         {
-            viewModel.SetHueLampStatus($"Lamps: discovery failed: {ex.Message}");
+            bridge.Post(b => b.LampStatus = $"Lamps: discovery failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Looks for Hue bridges on the local network. Tries mDNS and SSDP first (a few seconds);
+    /// only if neither finds anything, probes every address of the local subnet (slower).
+    /// Never asks the Philips cloud discovery service.
+    /// </summary>
+    public async Task<IReadOnlyList<LocatedBridge>> ScanBridgesAsync(Action<string>? progress = null)
+    {
+        var found = new Dictionary<string, LocatedBridge>(StringComparer.OrdinalIgnoreCase);
+
+        void Collect(IEnumerable<LocatedBridge>? bridges)
+        {
+            foreach (var bridge in bridges ?? Enumerable.Empty<LocatedBridge>())
+            {
+                if (!string.IsNullOrWhiteSpace(bridge?.IpAddress))
+                {
+                    found.TryAdd(bridge.IpAddress.Trim(), bridge);
+                }
+            }
+        }
+
+        async Task<IEnumerable<LocatedBridge>?> Locate(IBridgeLocator locator, TimeSpan timeout, string name)
+        {
+            try
+            {
+                return await locator.LocateBridgesAsync(timeout);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write(LogLevel.Warning, "Hue", $"Bridge scan via {name} failed: {ex.GetType().Name}: {ex.Message}");
+                return null;
+            }
+        }
+
+        progress?.Invoke("Scanning: asking the network for Hue bridges (mDNS / SSDP)...");
+        var fast = await Task.WhenAll(
+            Locate(new MdnsBridgeLocator(), TimeSpan.FromSeconds(5), "mDNS"),
+            Locate(new SsdpBridgeLocator(), TimeSpan.FromSeconds(5), "SSDP"));
+        foreach (var result in fast)
+        {
+            Collect(result);
+        }
+
+        if (found.Count == 0)
+        {
+            progress?.Invoke("Scanning: no quick answer, probing every address on the local network (up to 30 seconds)...");
+            Collect(await Locate(new LocalNetworkScanBridgeLocator(), TimeSpan.FromSeconds(30), "network scan"));
+        }
+
+        AppLog.Write(LogLevel.Information, "Hue", $"Bridge scan found {found.Count} bridge(s).");
+        return found.Values.OrderBy(b => b.IpAddress).ToList();
     }
 
     public void Dispose()
     {
         _manualStrobeFlasher.Stop(SetManualStrobeStateAsync);
-        _cancellationTokenSource?.Cancel();
-        _client?.Dispose();
-        _cancellationTokenSource?.Dispose();
+        UnsubscribeCommands();
+        StopAllSessions();
+        _sessionGate.Dispose();
     }
 }
