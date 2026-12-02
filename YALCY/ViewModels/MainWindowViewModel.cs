@@ -386,6 +386,9 @@ public partial class MainWindowViewModel : ViewModelBase, INotifyPropertyChanged
         // Finish pending connection attempts before disconnecting, so startup cannot reopen an output.
         await StopSafelyAsync("Initialization", () => InitializationTask);
 
+        // Hue can show warm white instead of the shutdown blackout (its "When YARG stops" option).
+        await StopSafely("Hue shutdown light", () => HueTalker.PrepareForShutdown());
+
         // Stop new input and blackout while all outputs are still connected.
         await StopSafely("Blackout", () => SafetyController.SetManualBlackout(true));
         await StopSafelyAsync("UDP", () => UdpIntake.EnableUdpIntake(false, this));

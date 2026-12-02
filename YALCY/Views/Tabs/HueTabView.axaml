@@ -288,6 +288,66 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Safety Blackout Behaviour -->
+                        <Border Background="{DynamicResource AppInputBackground}"
+                                BorderBrush="{DynamicResource AppBorder}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="14">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="When YARG Stops (Safety Blackout)"
+                                           FontSize="12"
+                                           FontWeight="Bold"
+                                           Foreground="{DynamicResource AppTextPrimary}"/>
+                                <ComboBox ItemsSource="{Binding HueBlackoutModeOptions}"
+                                          SelectedItem="{Binding HueBlackoutMode, Mode=TwoWay}"
+                                          HorizontalAlignment="Stretch"
+                                          CornerRadius="7"
+                                          Height="34"/>
+                                <TextBlock Text="If the YARG stream stops or times out, Hue lights either go dark or turn warm white at 50% so the room stays lit. The show resumes when YARG data returns. The manual BLACKOUT button always switches them off."
+                                           FontSize="11"
+                                           Foreground="{DynamicResource AppTextMuted}"
+                                           TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Other Lights Colour Effects -->
+                        <Border Background="{DynamicResource AppInputBackground}"
+                                BorderBrush="{DynamicResource AppBorder}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="14">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Other Lights Colour Effects"
+                                           FontSize="12"
+                                           FontWeight="Bold"
+                                           Foreground="{DynamicResource AppTextPrimary}"/>
+                                <TextBlock Text="Rainbow: each lamp its own colour, spread over the colour wheel. Colour cycle: all lamps the same colour. Both rotate continuously; set them per light under Other Lights."
+                                           FontSize="11"
+                                           Foreground="{DynamicResource AppTextMuted}"
+                                           TextWrapping="Wrap"/>
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Grid.Column="0"
+                                               Text="Speed (one full turn)"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource AppTextSecondary}"/>
+                                    <TextBlock Grid.Column="1"
+                                               Text="{Binding HueEffectCycleSeconds, StringFormat='{}{0:0} s'}"
+                                               FontSize="11"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AppTextPrimary}"/>
+                                </Grid>
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <TextBlock Grid.Column="0" Text="Fast" FontSize="10" Foreground="{DynamicResource AppTextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <Slider Grid.Column="1"
+                                            Minimum="2"
+                                            Maximum="120"
+                                            Value="{Binding HueEffectCycleSeconds, Mode=TwoWay}"/>
+                                    <TextBlock Grid.Column="2" Text="Slow" FontSize="10" Foreground="{DynamicResource AppTextMuted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <!-- Error Message Badge (if any) -->
                         <Border Background="#2A1515"
                                 BorderBrush="#DC2626"
@@ -591,6 +651,81 @@
                                                                                Foreground="{DynamicResource AppTextSecondary}"/>
                                                                 </Border>
 
+                                                                <ComboBox Grid.Column="2"
+                                                                          ItemsSource="{Binding AvailableRoles}"
+                                                                          SelectedItem="{Binding SelectedRole, Mode=TwoWay}"
+                                                                          CornerRadius="7"
+                                                                          Width="180"
+                                                                          Height="34"
+                                                                          VerticalAlignment="Center"/>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+
+                                        <!-- Other (non-entertainment) lights -->
+                                        <Grid ColumnDefinitions="*,Auto" Margin="0,6,0,0">
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="Other Lights"
+                                                           FontSize="13"
+                                                           FontWeight="Bold"
+                                                           Foreground="{DynamicResource AppTextPrimary}"/>
+                                                <TextBlock Text="{Binding ExtraLightStatus}"
+                                                           FontSize="11"
+                                                           Foreground="{DynamicResource AppTextMuted}"
+                                                           TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="1"
+                                                    Content="🔍 Find Other Lights"
+                                                    Command="{Binding FindExtraLightsCommand}"
+                                                    IsEnabled="{Binding IsRegistered}"
+                                                    ToolTip.Tip="List the lights of this bridge that are not in the entertainment area"
+                                                    CornerRadius="7"
+                                                    Height="36"
+                                                    Padding="14,0"
+                                                    FontWeight="SemiBold"
+                                                    VerticalAlignment="Center"
+                                                    HorizontalContentAlignment="Center"
+                                                    VerticalContentAlignment="Center"/>
+                                        </Grid>
+                                        <TextBlock Text="• Lights that can't join the entertainment area (e.g. non-Hue bulbs) follow the colours through the normal API, a little slower and without strobes  • All colours: blend of every active colour  • Light N: one Stage Kit position  • Rainbow / Colour cycle: rotating colour effects (speed in the left card)  • Off: left alone"
+                                                   FontSize="11"
+                                                   Foreground="{DynamicResource AppTextMuted}"
+                                                   TextWrapping="Wrap"/>
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding !!ExtraLights.Count}" MaxHeight="420">
+                                            <ItemsControl ItemsSource="{Binding ExtraLights}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:HueExtraLightViewModel">
+                                                        <Border Background="{DynamicResource AppCardBackground}"
+                                                                BorderBrush="{DynamicResource AppBorderStrong}"
+                                                                BorderThickness="1"
+                                                                CornerRadius="10"
+                                                                Padding="14,8"
+                                                                Margin="0,0,0,8">
+                                                            <Grid ColumnDefinitions="*,Auto,Auto" VerticalAlignment="Center">
+                                                                <TextBlock Grid.Column="0"
+                                                                           Text="{Binding Name}"
+                                                                           FontWeight="SemiBold"
+                                                                           FontSize="13"
+                                                                           Foreground="{DynamicResource AppTextPrimary}"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           VerticalAlignment="Center"
+                                                                           Margin="0,0,12,0"/>
+                                                                <Border Grid.Column="1"
+                                                                        Background="{DynamicResource AppInputBackground}"
+                                                                        BorderBrush="{DynamicResource AppBorder}"
+                                                                        BorderThickness="1"
+                                                                        CornerRadius="6"
+                                                                        Padding="8,4"
+                                                                        Margin="0,0,16,0"
+                                                                        VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding Capability}"
+                                                                               FontSize="11"
+                                                                               FontWeight="SemiBold"
+                                                                               Foreground="{DynamicResource AppTextSecondary}"/>
+                                                                </Border>
                                                                 <ComboBox Grid.Column="2"
                                                                           ItemsSource="{Binding AvailableRoles}"
                                                                           SelectedItem="{Binding SelectedRole, Mode=TwoWay}"

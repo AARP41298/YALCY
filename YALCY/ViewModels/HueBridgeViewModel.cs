@@ -8,6 +8,55 @@ using YALCY.Integrations.Hue;
 
 namespace YALCY.ViewModels;
 
+/// <summary>One non-entertainment light in a bridge card, with its role.</summary>
+public sealed class HueExtraLightViewModel : ReactiveObject
+{
+    private readonly Action _onChanged;
+    private string _selectedRole;
+
+    internal HueExtraLightViewModel(HueExtraLightSetting setting, Action onChanged, bool isAlternateRow)
+    {
+        LightId = setting.LightId;
+        Name = string.IsNullOrWhiteSpace(setting.Name) ? "Unnamed light" : setting.Name;
+        SupportsColor = setting.SupportsColor;
+        _selectedRole = HueExtraLightRoles.Normalize(setting.Role);
+        _onChanged = onChanged;
+    }
+
+    public string LightId { get; }
+    public string Name { get; }
+    public bool SupportsColor { get; }
+    public string Capability => SupportsColor ? "colour" : "white only";
+    public IReadOnlyList<string> AvailableRoles => HueExtraLightRoles.AllOptions;
+
+    public string SelectedRole
+    {
+        get => _selectedRole;
+        set
+        {
+            var normalized = HueExtraLightRoles.Normalize(value);
+            if (_selectedRole == normalized)
+            {
+                return;
+            }
+
+            this.RaiseAndSetIfChanged(ref _selectedRole, normalized);
+            _onChanged();
+        }
+    }
+
+    internal HueExtraLightSetting ToSetting()
+    {
+        return new HueExtraLightSetting
+        {
+            LightId = LightId,
+            Name = Name,
+            SupportsColor = SupportsColor,
+            Role = _selectedRole
+        };
+    }
+}
+
 /// <summary>A bridge found by the network scan, not necessarily added yet.</summary>
 public sealed class HueDiscoveredBridgeViewModel : ReactiveObject
 {
@@ -56,6 +105,7 @@ public sealed class HueBridgeViewModel : ReactiveObject
     private string _lampStatus = "Lamps: press \"Discover lamps\" to read the entertainment area.";
     private string _message = string.Empty;
     private HueEntertainmentAreaOption? _selectedEntertainmentArea;
+    private string _extraLightStatus = "Other lights: press \"Find Other Lights\" to list lights outside the entertainment area.";
     private string _areaStatus = "Area: press \"Refresh areas\" to list the entertainment areas of this bridge.";
 
     internal HueBridgeViewModel(MainWindowViewModel owner, HueBridgeSetting setting)
@@ -97,6 +147,17 @@ public sealed class HueBridgeViewModel : ReactiveObject
             _areaStatus = NotPairedAreaStatus;
         }
 
+        var extraLights = setting.ExtraLights ?? new List<HueExtraLightSetting>();
+        for (var i = 0; i < extraLights.Count; i++)
+        {
+            ExtraLights.Add(new HueExtraLightViewModel(extraLights[i], OnExtraLightChanged, i % 2 == 1));
+        }
+
+        if (ExtraLights.Count > 0)
+        {
+            _extraLightStatus = $"Other lights: {ExtraLights.Count} saved. Press \"Find Other Lights\" after adding or removing lights.";
+        }
+
         if (Lamps.Count > 0)
         {
             _lampStatus = $"Lamps: {Lamps.Count} saved. Press \"Discover lamps\" after changing the area in the Hue app.";
@@ -114,6 +175,7 @@ public sealed class HueBridgeViewModel : ReactiveObject
         });
         RemoveCommand = ReactiveCommand.CreateFromTask(() => _owner.RemoveHueBridgeAsync(this));
         RefreshAreasCommand = ReactiveCommand.CreateFromTask(() => _owner.HueTalker.LoadEntertainmentAreasAsync(this));
+        FindExtraLightsCommand = ReactiveCommand.CreateFromTask(() => _owner.HueTalker.DiscoverExtraLightsAsync(this));
     }
 
     public string Id { get; }
@@ -124,6 +186,54 @@ public sealed class HueBridgeViewModel : ReactiveObject
     public ICommand UnpairCommand { get; }
     public ICommand RemoveCommand { get; }
     public ICommand RefreshAreasCommand { get; }
+    public ICommand FindExtraLightsCommand { get; }
+
+    /// <summary>Lights of this bridge outside the entertainment area, driven through the normal API.</summary>
+    public ObservableCollection<HueExtraLightViewModel> ExtraLights { get; } = new();
+
+    public string ExtraLightStatus
+    {
+        get => _extraLightStatus;
+        set => this.RaiseAndSetIfChanged(ref _extraLightStatus, value);
+    }
+
+    /// <summary>Called after "Find Other Lights". Keeps the roles of lights that are still there.</summary>
+    internal void SetExtraLights(IReadOnlyList<HueExtraLightSetting> lights)
+    {
+        Post(b =>
+        {
+            var currentRoles = b.ExtraLights
+                .GroupBy(l => l.LightId)
+                .ToDictionary(g => g.Key, g => g.First().SelectedRole, StringComparer.OrdinalIgnoreCase);
+
+            b.ExtraLights.Clear();
+            for (var i = 0; i < lights.Count; i++)
+            {
+                var light = lights[i];
+                if (currentRoles.TryGetValue(light.LightId, out var role))
+                {
+                    light.Role = role;
+                }
+
+                b.ExtraLights.Add(new HueExtraLightViewModel(light, b.OnExtraLightChanged, i % 2 == 1));
+            }
+
+            b.ExtraLightStatus = lights.Count == 0
+                ? "Other lights: every light of this bridge is already in the entertainment area."
+                : $"Other lights: found {lights.Count}. They follow colours with a short delay (about 8 updates per second shared), not strobes.";
+            b._owner.OnHueBridgeChanged(saveNow: true);
+        });
+    }
+
+    internal IReadOnlyList<HueExtraLightSetting> GetExtraLights()
+    {
+        return ExtraLights.Select(l => l.ToSetting()).ToList();
+    }
+
+    private void OnExtraLightChanged()
+    {
+        _owner.OnHueBridgeChanged(saveNow: true);
+    }
 
     /// <summary>Entertainment areas of this bridge, filled by "Refresh areas".</summary>
     public ObservableCollection<HueEntertainmentAreaOption> EntertainmentAreas { get; } = new();
@@ -416,7 +526,8 @@ public sealed class HueBridgeViewModel : ReactiveObject
             Enabled = _isEnabled,
             EntertainmentAreaId = _selectedEntertainmentArea?.Id,
             EntertainmentAreaName = _selectedEntertainmentArea?.Name,
-            LampAssignments = GetLampAssignments().ToList()
+            LampAssignments = GetLampAssignments().ToList(),
+            ExtraLights = GetExtraLights().ToList()
         };
     }
 

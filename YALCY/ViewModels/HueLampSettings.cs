@@ -17,6 +17,45 @@ public partial class MainWindowViewModel
     private double _hueStrobeIdleBrightness = HueColorHelper.DefaultStrobeIdleBrightness;
     private IBrush _hueStrobeIdlePreview = Brushes.White;
     private string _hueLampStatus = string.Empty;
+    private double _hueEffectCycleSeconds = HueEffectRoles.DefaultCycleSeconds;
+    private string _hueBlackoutMode = HueBlackoutModes.LightsOff;
+
+    public IReadOnlyList<string> HueBlackoutModeOptions => HueBlackoutModes.AllOptions;
+
+    /// <summary>What Hue lights do when YARG stops sending (automatic safety blackout).</summary>
+    public string HueBlackoutMode
+    {
+        get => _hueBlackoutMode;
+        set
+        {
+            var normalized = HueBlackoutModes.Normalize(value);
+            this.RaiseAndSetIfChanged(ref _hueBlackoutMode, normalized);
+            if (HueTalker != null)
+            {
+                HueTalker.BlackoutMode = normalized;
+            }
+        }
+    }
+
+    /// <summary>Seconds per full colour-wheel turn for the Rainbow / Colour cycle effects of other lights.</summary>
+    public double HueEffectCycleSeconds
+    {
+        get => _hueEffectCycleSeconds;
+        set
+        {
+            var clamped = Math.Clamp(Math.Round(value), HueEffectRoles.MinCycleSeconds, HueEffectRoles.MaxCycleSeconds);
+            if (Math.Abs(_hueEffectCycleSeconds - clamped) < 0.5)
+            {
+                return;
+            }
+
+            this.RaiseAndSetIfChanged(ref _hueEffectCycleSeconds, clamped);
+            if (HueTalker != null)
+            {
+                HueTalker.EffectCycleSeconds = clamped;
+            }
+        }
+    }
 
     public ICommand TestHueStrobeCommand { get; set; } = null!;
 
@@ -77,6 +116,10 @@ public partial class MainWindowViewModel
                               ?? HueColorHelper.DefaultStrobeIdleColor;
         _hueStrobeIdleBrightness = Math.Clamp(SettingsManager.HueStrobeIdleBrightness, 0, 100);
         _hueStrobeIdlePreview = new SolidColorBrush(Color.Parse($"#{_hueStrobeIdleColor}"));
+        _hueEffectCycleSeconds = SettingsManager.HueEffectCycleSeconds;
+        HueTalker.EffectCycleSeconds = _hueEffectCycleSeconds;
+        _hueBlackoutMode = SettingsManager.HueBlackoutMode;
+        HueTalker.BlackoutMode = _hueBlackoutMode;
 
         PushHueLampSettings();
     }
@@ -104,7 +147,7 @@ public partial class MainWindowViewModel
     {
         // HueTalker is created before the settings are fed in, but guard anyway.
         HueTalker?.ApplyLampSettings(
-            HueBridges.Select(b => new HueBridgeLampSettings(b.Id, b.GetLampAssignments())).ToList(),
+            HueBridges.Select(b => new HueBridgeLampSettings(b.Id, b.GetLampAssignments(), b.GetExtraLights())).ToList(),
             HueColorHelper.NormalizeHex(_hueStrobeIdleColor) ?? HueColorHelper.DefaultStrobeIdleColor,
             _hueStrobeIdleBrightness / 100.0);
     }

@@ -52,6 +52,8 @@ public class SettingsContainer
     public List<HueBridgeSetting>? HueBridges { get; set; }
     public string? HueStrobeIdleColor { get; set; }
     public int? HueStrobeIdleBrightness { get; set; }
+    public double? HueEffectCycleSeconds { get; set; }
+    public string? HueBlackoutMode { get; set; }
     public int? LifxStrobeMode { get; set; }
     public int? OpenRgbStrobeMode { get; set; }
     public int? HomeAssistantStrobeMode { get; set; }
@@ -164,6 +166,8 @@ internal static class SettingsManager
     public static int HueStrobeMode { get; set; }
     public static string HueStrobeIdleColor { get; private set; } = HueColorHelper.DefaultStrobeIdleColor;
     public static int HueStrobeIdleBrightness { get; private set; } = HueColorHelper.DefaultStrobeIdleBrightness;
+    public static double HueEffectCycleSeconds { get; private set; } = HueEffectRoles.DefaultCycleSeconds;
+    public static string HueBlackoutMode { get; private set; } = HueBlackoutModes.LightsOff;
     public static int LifxStrobeMode { get; set; }
     public static int OpenRgbStrobeMode { get; set; }
     public static int HomeAssistantStrobeMode { get; set; }
@@ -301,6 +305,8 @@ internal static class SettingsManager
         settings.HueLampAssignments = firstBridge?.LampAssignments.ToList() ?? new List<HueLampAssignmentSetting>();
         settings.HueStrobeIdleColor = HueColorHelper.NormalizeHex(mainViewModel.HueStrobeIdleColor) ?? HueColorHelper.DefaultStrobeIdleColor;
         settings.HueStrobeIdleBrightness = (int)Math.Round(mainViewModel.HueStrobeIdleBrightness);
+        settings.HueEffectCycleSeconds = mainViewModel.HueEffectCycleSeconds;
+        settings.HueBlackoutMode = mainViewModel.HueBlackoutMode;
         settings.LifxStrobeMode = mainViewModel.LifxStrobeMode;
         settings.LifxOptions = mainViewModel.LifxOptions;
         settings.OpenRgbStrobeMode = mainViewModel.OpenRgbStrobeMode;
@@ -603,6 +609,9 @@ internal static class SettingsManager
         HueStrobeMode = StrobeOutputModes.Normalize(container.HueStrobeMode ?? StrobeOutputModes.StrobeCommand);
         HueStrobeIdleColor = HueColorHelper.NormalizeHex(container.HueStrobeIdleColor) ?? HueColorHelper.DefaultStrobeIdleColor;
         HueStrobeIdleBrightness = Math.Clamp(container.HueStrobeIdleBrightness ?? HueColorHelper.DefaultStrobeIdleBrightness, 0, 100);
+        HueEffectCycleSeconds = Math.Clamp(container.HueEffectCycleSeconds ?? HueEffectRoles.DefaultCycleSeconds,
+            HueEffectRoles.MinCycleSeconds, HueEffectRoles.MaxCycleSeconds);
+        HueBlackoutMode = HueBlackoutModes.Normalize(container.HueBlackoutMode);
         LifxStrobeMode = StrobeOutputModes.Normalize(container.LifxStrobeMode ?? StrobeOutputModes.StrobeCommand);
         LifxOptions = container.LifxOptions ?? new();
         OpenRgbStrobeMode = StrobeOutputModes.Normalize(container.OpenRgbStrobeMode ?? StrobeOutputModes.ManualFlash);
@@ -707,6 +716,8 @@ internal static class SettingsManager
         HueStrobeMode = StrobeOutputModes.StrobeCommand;
         HueStrobeIdleColor = HueColorHelper.DefaultStrobeIdleColor;
         HueStrobeIdleBrightness = HueColorHelper.DefaultStrobeIdleBrightness;
+        HueEffectCycleSeconds = HueEffectRoles.DefaultCycleSeconds;
+        HueBlackoutMode = HueBlackoutModes.LightsOff;
         LifxStrobeMode = StrobeOutputModes.StrobeCommand;
         LifxOptions = new();
         OpenRgbStrobeMode = StrobeOutputModes.ManualFlash;

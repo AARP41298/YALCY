@@ -52,6 +52,9 @@ public sealed class HueBridgeSetting
 
     public List<HueLampAssignmentSetting> LampAssignments { get; set; } = new();
 
+    /// <summary>Lights of this bridge outside the entertainment area, driven through the normal (slower) API.</summary>
+    public List<HueExtraLightSetting> ExtraLights { get; set; } = new();
+
     public static string NewId() => Guid.NewGuid().ToString("N");
 
     public HueBridgeSetting Clone()
@@ -74,8 +77,137 @@ public sealed class HueBridgeSetting
                     Name = a.Name ?? string.Empty,
                     Role = HueLampRoles.Normalize(a.Role)
                 })
+                .ToList(),
+            ExtraLights = (ExtraLights ?? new List<HueExtraLightSetting>())
+                .Where(l => l != null && !string.IsNullOrWhiteSpace(l.LightId))
+                .GroupBy(l => l.LightId.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .Select(l => new HueExtraLightSetting
+                {
+                    LightId = l.LightId.Trim(),
+                    Name = l.Name ?? string.Empty,
+                    SupportsColor = l.SupportsColor,
+                    Role = HueExtraLightRoles.Normalize(l.Role)
+                })
                 .ToList()
         };
+    }
+}
+
+/// <summary>A light of the bridge that is not in the entertainment area (e.g. a non-Hue bulb).</summary>
+public sealed class HueExtraLightSetting
+{
+    public string LightId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public bool SupportsColor { get; set; } = true;
+    public string Role { get; set; } = HueExtraLightRoles.AllColours;
+}
+
+/// <summary>
+/// What a non-entertainment light does. These lights only take normal API commands (a few per second),
+/// so they follow colours but not strobes.
+/// All colours – the blend of every active Stage Kit colour
+/// Light N     – follows Stage Kit position N
+/// Rainbow / Colour cycle – colour effects, see <see cref="HueEffectRoles"/>
+/// Off         – not touched by YALCY
+/// </summary>
+public static class HueExtraLightRoles
+{
+    public const string AllColours = "All colours";
+    public const string Off = "Off";
+
+    private static readonly IReadOnlyList<string> AllOptionsInternal = BuildAllOptions();
+
+    public static IReadOnlyList<string> AllOptions => AllOptionsInternal;
+
+    public static string Normalize(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role))
+        {
+            return AllColours;
+        }
+
+        return AllOptionsInternal.FirstOrDefault(option =>
+            string.Equals(option, role.Trim(), StringComparison.OrdinalIgnoreCase)) ?? AllColours;
+    }
+
+    /// <summary>Stage Kit positions the light follows; false for Off.</summary>
+    public static bool TryGetPositions(string? role, out byte positions)
+    {
+        var normalized = Normalize(role);
+        if (normalized == AllColours)
+        {
+            positions = 0xFF;
+            return true;
+        }
+
+        for (var i = 0; i < 8; i++)
+        {
+            if (normalized == $"Light {i + 1}")
+            {
+                positions = (byte)(1 << i);
+                return true;
+            }
+        }
+
+        positions = 0;
+        return false;
+    }
+
+    private static IReadOnlyList<string> BuildAllOptions()
+    {
+        var options = new List<string> { AllColours };
+        for (var i = 1; i <= 8; i++)
+        {
+            options.Add($"Light {i}");
+        }
+
+        options.Add(HueEffectRoles.Rainbow);
+        options.Add(HueEffectRoles.ColourCycle);
+        options.Add(Off);
+        return options;
+    }
+}
+
+/// <summary>
+/// Colour effects for other (non-entertainment) lights that ignore the game and rotate through the colour wheel.
+/// Lamps of all bridges share one effect, in bridge order then list order.
+/// Rainbow      – every Rainbow lamp gets its own evenly spaced colour (1: red, 2: red + opposite,
+///                3: red, green, blue, ...), and all of them rotate together, so no two share a colour
+/// Colour cycle – every Colour cycle lamp shows the same colour, rotating together
+/// </summary>
+public static class HueEffectRoles
+{
+    public const string Rainbow = "Rainbow";
+    public const string ColourCycle = "Colour cycle";
+
+    public const double DefaultCycleSeconds = 20;
+    public const double MinCycleSeconds = 2;
+    public const double MaxCycleSeconds = 120;
+
+    public static bool IsEffect(string? role) => role == Rainbow || role == ColourCycle;
+
+    /// <summary>Converts a hue (degrees) at full saturation and brightness to RGB.</summary>
+    public static (byte R, byte G, byte B) HueToRgb(double hue)
+    {
+        hue %= 360;
+        if (hue < 0)
+        {
+            hue += 360;
+        }
+
+        var x = 1 - Math.Abs(hue / 60 % 2 - 1);
+        var (r, g, b) = (int)(hue / 60) switch
+        {
+            0 => (1.0, x, 0.0),
+            1 => (x, 1.0, 0.0),
+            2 => (0.0, 1.0, x),
+            3 => (0.0, x, 1.0),
+            4 => (x, 0.0, 1.0),
+            _ => (1.0, 0.0, x)
+        };
+
+        return ((byte)Math.Round(r * 255), (byte)Math.Round(g * 255), (byte)Math.Round(b * 255));
     }
 }
 
@@ -101,7 +233,10 @@ public sealed class HueEntertainmentAreaOption
 }
 
 /// <summary>The lamp roles of one bridge, in the bridge order shown in the Hue tab.</summary>
-public sealed record HueBridgeLampSettings(string BridgeId, IReadOnlyList<HueLampAssignmentSetting> Assignments);
+public sealed record HueBridgeLampSettings(
+    string BridgeId,
+    IReadOnlyList<HueLampAssignmentSetting> Assignments,
+    IReadOnlyList<HueExtraLightSetting> ExtraLights);
 
 /// <summary>
 /// What a lamp does:
@@ -187,6 +322,25 @@ public static class HueLampRoles
         options.Add(StrobeAuto);
         options.Add(Off);
         return options;
+    }
+}
+
+/// <summary>What Hue lights do during the automatic safety blackout (YARG stopped or timed out).</summary>
+public static class HueBlackoutModes
+{
+    public const string LightsOff = "Lights off";
+    public const string WarmWhite = "All on, warm white 50%";
+
+    /// <summary>Warm white close to the Hue app's default light (about 2700 K).</summary>
+    public const string WarmWhiteHex = "FFB46B";
+    public const double WarmWhiteBrightness = 0.5;
+
+    public static IReadOnlyList<string> AllOptions { get; } = new[] { LightsOff, WarmWhite };
+
+    public static string Normalize(string? value)
+    {
+        return AllOptions.FirstOrDefault(option =>
+            string.Equals(option, value?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? LightsOff;
     }
 }
 

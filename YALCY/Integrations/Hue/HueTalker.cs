@@ -48,6 +48,7 @@ public class HueTalker : IDisposable
         public EntertainmentLayer? EffectLayer { get; set; }
         public CancellationTokenSource? Cancellation { get; set; }
         public bool EntertainmentActive { get; set; }
+        public HueExtraLightSender? ExtraLights { get; set; }
 
         public void Stop()
         {
@@ -95,6 +96,11 @@ public class HueTalker : IDisposable
         await _sessionGate.WaitAsync();
         try
         {
+            if (!isEnabled && _shuttingDown && _safeLightActive)
+            {
+                await FinishShutdownLightAsync();
+            }
+
             // Always start from a clean slate, so enabling twice never streams twice.
             StopAllSessions();
 
@@ -115,6 +121,7 @@ public class HueTalker : IDisposable
 
             AppLog.Write(LogLevel.Information, "Hue", "Enabling Hue.");
             _hueEnabled = true;
+            SubscribeSafety(mainViewModel);
             StatusFooter.UpdateStatus(FooterName, IntegrationStatus.Connecting);
 
             var bridges = mainViewModel.HueBridges.ToList();
@@ -267,6 +274,10 @@ public class HueTalker : IDisposable
             session.EffectLayer = session.StreamingGroup.GetNewLayer();
             session.BaseLayer.SetState(session.Cancellation.Token, new RGBColor("000000"), 0);
 
+            // Lights outside the entertainment area follow through the normal API, throttled.
+            session.ExtraLights = new HueExtraLightSender(client.LocalHueApi, name);
+            session.ExtraLights.Start(session.Cancellation.Token);
+
             lock (_ledStateLock)
             {
                 _sessions = _sessions.Append(session).ToArray();
@@ -353,10 +364,127 @@ public class HueTalker : IDisposable
         return false;
     }
 
+    private double _effectCycleSeconds = HueEffectRoles.DefaultCycleSeconds;
+    private int _effectLoopRunning;
+
+    /// <summary>Seconds for one full turn of the colour wheel in the Rainbow and Colour cycle effects.</summary>
+    public double EffectCycleSeconds
+    {
+        get => Volatile.Read(ref _effectCycleSeconds);
+        set => Volatile.Write(ref _effectCycleSeconds,
+            Math.Clamp(value, HueEffectRoles.MinCycleSeconds, HueEffectRoles.MaxCycleSeconds));
+    }
+
+    /// <summary>Starts the colour effect loop if it isn't running. It stops by itself when no bridge streams.</summary>
+    private void EnsureEffectLoop()
+    {
+        if (Interlocked.Exchange(ref _effectLoopRunning, 1) == 1)
+        {
+            return;
+        }
+
+        _ = Task.Run(RunEffectLoopAsync);
+    }
+
+    private async Task RunEffectLoopAsync()
+    {
+        var phase = 0.0;
+        var last = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (true)
+        {
+            if (_sessions.Length == 0)
+            {
+                Interlocked.Exchange(ref _effectLoopRunning, 0);
+                // A bridge may have started between the check and the reset; then keep going.
+                if (_sessions.Length == 0 || Interlocked.Exchange(ref _effectLoopRunning, 1) == 1)
+                {
+                    return;
+                }
+            }
+
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var elapsed = (now - last) / (double)System.Diagnostics.Stopwatch.Frequency;
+            last = now;
+            phase = (phase + elapsed / EffectCycleSeconds) % 1.0;
+
+            try
+            {
+                RenderEffects(phase * 360);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write(LogLevel.Error, "Hue", $"Hue colour effect error: {ex.Message}");
+            }
+
+            await Task.Delay(100);
+        }
+    }
+
+    /// <summary>
+    /// Colours the other lights set to Rainbow or Colour cycle. Rainbow lamps of all bridges are spread evenly
+    /// over the colour wheel (in bridge order, then list order), starting at red, so no two share a colour;
+    /// Colour cycle lamps all show the base colour.
+    /// </summary>
+    private void RenderEffects(double baseHue)
+    {
+        if (_safeLightActive)
+        {
+            return;
+        }
+
+        var settings = _lampSettings;
+        var on = !LightingOutput.IsOutputSuppressed;
+        var rainbow = new List<(HueExtraLightSender Sender, Guid Id, bool SupportsColor)>();
+        var cycle = new List<(HueExtraLightSender Sender, Guid Id, bool SupportsColor)>();
+
+        foreach (var session in _sessions.OrderBy(s => settings.OrderOf(s.BridgeId)))
+        {
+            var sender = session.ExtraLights;
+            if (sender == null)
+            {
+                continue;
+            }
+
+            foreach (var light in settings.ExtraLightsFor(session.BridgeId))
+            {
+                if (!Guid.TryParse(light.LightId, out var lightId))
+                {
+                    continue;
+                }
+
+                if (light.Role == HueEffectRoles.Rainbow)
+                {
+                    rainbow.Add((sender, lightId, light.SupportsColor));
+                }
+                else if (light.Role == HueEffectRoles.ColourCycle)
+                {
+                    cycle.Add((sender, lightId, light.SupportsColor));
+                }
+            }
+        }
+
+        for (var i = 0; i < rainbow.Count; i++)
+        {
+            var (r, g, b) = HueEffectRoles.HueToRgb(baseHue + i * 360.0 / rainbow.Count);
+            rainbow[i].Sender.SetDesired(rainbow[i].Id, rainbow[i].SupportsColor, on, r, g, b, smooth: true);
+        }
+
+        var (cr, cg, cb) = HueEffectRoles.HueToRgb(baseHue);
+        foreach (var light in cycle)
+        {
+            light.Sender.SetDesired(light.Id, light.SupportsColor, on, cr, cg, cb, smooth: true);
+        }
+    }
+
     /// <summary>Subscribes to lighting commands and updates the footer after sessions started or stopped.</summary>
     private void AfterSessionsChanged(MainWindowViewModel mainViewModel)
     {
         var sessions = _sessions;
+        if (sessions.Length > 0)
+        {
+            EnsureEffectLoop();
+        }
+
         if (sessions.Length > 0 && !_commandsSubscribed)
         {
             LightingOutput.CommandReceived += SendRequest;
@@ -682,22 +810,31 @@ public class HueTalker : IDisposable
     private sealed class LampSettingsSnapshot
     {
         public static readonly LampSettingsSnapshot Empty =
-            new(new Dictionary<(string, int), string>(), new Dictionary<string, int>(), HueColorHelper.DefaultStrobeIdleColor, 0);
+            new(new Dictionary<(string, int), string>(), new Dictionary<string, int>(),
+                new Dictionary<string, IReadOnlyList<HueExtraLightSetting>>(), HueColorHelper.DefaultStrobeIdleColor, 0);
 
         public LampSettingsSnapshot(
             IReadOnlyDictionary<(string BridgeId, int ChannelId), string> roles,
             IReadOnlyDictionary<string, int> bridgeOrder,
+            IReadOnlyDictionary<string, IReadOnlyList<HueExtraLightSetting>> extraLights,
             string idleColor,
             double idleBrightness)
         {
             Roles = roles;
             BridgeOrder = bridgeOrder;
+            ExtraLights = extraLights;
             IdleColor = idleColor;
             IdleBrightness = idleBrightness;
         }
 
         public IReadOnlyDictionary<(string BridgeId, int ChannelId), string> Roles { get; }
         public IReadOnlyDictionary<string, int> BridgeOrder { get; }
+        public IReadOnlyDictionary<string, IReadOnlyList<HueExtraLightSetting>> ExtraLights { get; }
+
+        public IReadOnlyList<HueExtraLightSetting> ExtraLightsFor(string bridgeId)
+        {
+            return ExtraLights.TryGetValue(bridgeId, out var lights) ? lights : Array.Empty<HueExtraLightSetting>();
+        }
         public string IdleColor { get; }
         public double IdleBrightness { get; }
 
@@ -722,9 +859,11 @@ public class HueTalker : IDisposable
     {
         var roles = new Dictionary<(string, int), string>();
         var order = new Dictionary<string, int>();
+        var extraLights = new Dictionary<string, IReadOnlyList<HueExtraLightSetting>>();
         for (var i = 0; i < bridges.Count; i++)
         {
             order.TryAdd(bridges[i].BridgeId, i);
+            extraLights.TryAdd(bridges[i].BridgeId, bridges[i].ExtraLights.ToList());
             foreach (var assignment in bridges[i].Assignments)
             {
                 roles.TryAdd((bridges[i].BridgeId, assignment.ChannelId), HueLampRoles.Normalize(assignment.Role));
@@ -734,6 +873,7 @@ public class HueTalker : IDisposable
         _lampSettings = new LampSettingsSnapshot(
             roles,
             order,
+            extraLights,
             HueColorHelper.NormalizeHex(idleColorHex) ?? HueColorHelper.DefaultStrobeIdleColor,
             Math.Clamp(idleBrightness, 0, 1));
 
@@ -780,6 +920,212 @@ public class HueTalker : IDisposable
     /// Must be called while holding _ledStateLock.
     /// </summary>
     private void RenderLeds()
+    {
+        if (_safeLightActive)
+        {
+            ApplySafeLight();
+            return;
+        }
+
+        RenderEntertainmentLights();
+        RenderExtraLights();
+    }
+
+    private readonly object _safetySubscriptionLock = new();
+    private Safety.LightingSafetyController? _safetyController;
+    private volatile bool _safeLightActive;
+    private volatile string _blackoutMode = HueBlackoutModes.LightsOff;
+    private volatile bool _shuttingDown;
+
+    /// <summary>
+    /// Called when YALCY closes, before the shutdown blackout. With the warm-white option the lights turn warm
+    /// white instead of dark, and stay that way until the bridge takes over again after the stream ends
+    /// (like closing the Hue app's own sync).
+    /// </summary>
+    public void PrepareForShutdown()
+    {
+        _shuttingDown = true;
+        UpdateSafeLight(_safetyController?.State);
+    }
+
+    /// <summary>Gives the bridge time to receive the warm-white state before the stream is closed.</summary>
+    private async Task FinishShutdownLightAsync()
+    {
+        var sessions = _sessions;
+        var waits = sessions
+            .Where(s => s.ExtraLights != null)
+            .Select(s => s.ExtraLights!.WaitUntilSentAsync(TimeSpan.FromSeconds(2)))
+            .ToList();
+        // Entertainment frames go out every 50 ms; a few frames make sure the last state arrived.
+        waits.Add(Task.Delay(250));
+        await Task.WhenAll(waits);
+    }
+
+    /// <summary>What Hue lights do during the automatic safety blackout. Applies right away if one is active.</summary>
+    public string BlackoutMode
+    {
+        get => _blackoutMode;
+        set
+        {
+            _blackoutMode = HueBlackoutModes.Normalize(value);
+            UpdateSafeLight(_safetyController?.State);
+        }
+    }
+
+    private void SubscribeSafety(MainWindowViewModel mainViewModel)
+    {
+        lock (_safetySubscriptionLock)
+        {
+            var controller = mainViewModel.SafetyController;
+            if (controller == null || ReferenceEquals(controller, _safetyController))
+            {
+                return;
+            }
+
+            if (_safetyController != null)
+            {
+                _safetyController.StateChanged -= OnSafetyStateChanged;
+            }
+
+            _safetyController = controller;
+            controller.StateChanged += OnSafetyStateChanged;
+        }
+
+        UpdateSafeLight(mainViewModel.SafetyController.State);
+    }
+
+    /// <summary>
+    /// The automatic blackout (YARG stopped or timed out) can show warm white instead of darkness, so a room
+    /// lit only by Hue never goes dark when something breaks. The manual BLACKOUT button always means dark.
+    /// </summary>
+    private void OnSafetyStateChanged(Safety.LightingSafetyState state) => UpdateSafeLight(state);
+
+    private void UpdateSafeLight(Safety.LightingSafetyState? state)
+    {
+        var active = _blackoutMode == HueBlackoutModes.WarmWhite &&
+                     (state == Safety.LightingSafetyState.TimedOut || _shuttingDown);
+        lock (_ledStateLock)
+        {
+            if (_safeLightActive == active)
+            {
+                if (active)
+                {
+                    ApplySafeLight();
+                }
+
+                return;
+            }
+
+            _safeLightActive = active;
+            if (active)
+            {
+                AppLog.Write(LogLevel.Information, "Hue", "Safety blackout: Hue lights switched to warm white 50%.");
+                ApplySafeLight();
+            }
+            else
+            {
+                // Back to the show (or to dark for a manual blackout).
+                foreach (var session in _sessions)
+                {
+                    session.EffectLayer?.SetState(CancellationToken.None, new RGBColor("000000"), 0);
+                }
+
+                RenderLeds();
+                if (!_strobeRunning)
+                {
+                    ApplyStrobeIdle();
+                }
+            }
+        }
+    }
+
+    /// <summary>Every Hue light (entertainment lamps and other lights) warm white at 50%. Must hold _ledStateLock.</summary>
+    private void ApplySafeLight()
+    {
+        var color = new RGBColor(HueBlackoutModes.WarmWhiteHex);
+        var (r, g, b) = (Convert.ToByte(HueBlackoutModes.WarmWhiteHex[..2], 16),
+            Convert.ToByte(HueBlackoutModes.WarmWhiteHex.Substring(2, 2), 16),
+            Convert.ToByte(HueBlackoutModes.WarmWhiteHex.Substring(4, 2), 16));
+        var brightness = (byte)Math.Round(HueBlackoutModes.WarmWhiteBrightness * 100);
+        var settings = _lampSettings;
+
+        foreach (var session in _sessions)
+        {
+            session.EffectLayer?.SetState(CancellationToken.None, new RGBColor("000000"), 0);
+            session.BaseLayer?.SetState(CancellationToken.None, color, HueBlackoutModes.WarmWhiteBrightness);
+
+            var sender = session.ExtraLights;
+            if (sender == null)
+            {
+                continue;
+            }
+
+            var controlled = new List<Guid>();
+            foreach (var light in settings.ExtraLightsFor(session.BridgeId))
+            {
+                if (!Guid.TryParse(light.LightId, out var lightId) || light.Role == HueExtraLightRoles.Off)
+                {
+                    continue;
+                }
+
+                controlled.Add(lightId);
+                sender.SetDesired(lightId, light.SupportsColor, true, r, g, b, brightness: brightness);
+            }
+
+            sender.Retain(controlled);
+        }
+    }
+
+    /// <summary>
+    /// Hands the Stage Kit state to the lights outside the entertainment area. They show the blend of the colours
+    /// at their positions; the throttled sender delivers it. Strobes are not shown on these lights.
+    /// Must be called while holding _ledStateLock.
+    /// </summary>
+    private void RenderExtraLights()
+    {
+        var settings = _lampSettings;
+        foreach (var session in _sessions)
+        {
+            var sender = session.ExtraLights;
+            if (sender == null)
+            {
+                continue;
+            }
+
+            var controlled = new List<Guid>();
+            foreach (var light in settings.ExtraLightsFor(session.BridgeId))
+            {
+                if (!Guid.TryParse(light.LightId, out var lightId))
+                {
+                    continue;
+                }
+
+                if (HueEffectRoles.IsEffect(light.Role))
+                {
+                    // Coloured by the effect loop, not by the show.
+                    controlled.Add(lightId);
+                    continue;
+                }
+
+                if (!HueExtraLightRoles.TryGetPositions(light.Role, out var positions))
+                {
+                    continue;
+                }
+
+                controlled.Add(lightId);
+                var (r, g, b, isActive) = LightingColorBlender.BlendPod(
+                    (_blueMask & positions) != 0,
+                    (_redMask & positions) != 0,
+                    (_greenMask & positions) != 0,
+                    (_yellowMask & positions) != 0);
+                sender.SetDesired(lightId, light.SupportsColor, isActive, r, g, b);
+            }
+
+            sender.Retain(controlled);
+        }
+    }
+
+    private void RenderEntertainmentLights()
     {
         var settings = _lampSettings;
         var lights = AllLights().ToList();
@@ -846,6 +1192,11 @@ public class HueTalker : IDisposable
     /// </summary>
     private void ApplyStrobeIdle()
     {
+        if (_safeLightActive)
+        {
+            return;
+        }
+
         var settings = _lampSettings;
         foreach (var (session, light) in AllLights())
         {
@@ -904,6 +1255,13 @@ public class HueTalker : IDisposable
 
         lock (_ledStateLock)
         {
+            // During the warm-white safety light only the strobe test may flash.
+            if (_safeLightActive && !_testStrobeActive)
+            {
+                ApplySafeLight();
+                return Task.CompletedTask;
+            }
+
             if (HasDedicatedStrobeLamps())
             {
                 var settings = _lampSettings;
@@ -972,6 +1330,53 @@ public class HueTalker : IDisposable
         catch (Exception ex)
         {
             bridge.Post(b => b.AreaStatus = $"Area: could not read areas: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Lists the lights of one bridge that are not in its chosen entertainment area, so they can follow the
+    /// show through the normal API. Lights in another entertainment area start as "Off" (they probably belong
+    /// to a TV or sync setup); all others start as "All colours".
+    /// </summary>
+    public async Task DiscoverExtraLightsAsync(HueBridgeViewModel bridge)
+    {
+        var ip = bridge.Ip?.Trim();
+        if (string.IsNullOrWhiteSpace(ip) || !bridge.IsRegistered)
+        {
+            bridge.Post(b => b.ExtraLightStatus = "Other lights: register with the bridge first (IP + link button).");
+            return;
+        }
+
+        try
+        {
+            bridge.Post(b => b.ExtraLightStatus = "Other lights: reading lights from the bridge...");
+            var api = new LocalHueApi(ip, bridge.Username);
+            var areas = (await api.GetEntertainmentConfigurationsAsync()).Data;
+            var chosen = ResolveArea(areas, bridge.EntertainmentAreaId);
+            var inChosenArea = (chosen?.LightServices ?? new List<ResourceIdentifier>()).Select(r => r.Rid).ToHashSet();
+            var inOtherAreas = areas
+                .Where(a => a != chosen)
+                .SelectMany(a => a.LightServices ?? new List<ResourceIdentifier>())
+                .Select(r => r.Rid)
+                .ToHashSet();
+
+            var lights = (await api.GetLightsAsync()).Data
+                .Where(l => !inChosenArea.Contains(l.Id))
+                .OrderBy(l => l.Metadata?.Name ?? string.Empty, StringComparer.CurrentCultureIgnoreCase)
+                .Select(l => new HueExtraLightSetting
+                {
+                    LightId = l.Id.ToString(),
+                    Name = l.Metadata?.Name ?? string.Empty,
+                    SupportsColor = l.Color != null,
+                    Role = inOtherAreas.Contains(l.Id) ? HueExtraLightRoles.Off : HueExtraLightRoles.AllColours
+                })
+                .ToList();
+
+            bridge.SetExtraLights(lights);
+        }
+        catch (Exception ex)
+        {
+            bridge.Post(b => b.ExtraLightStatus = $"Other lights: could not read lights: {ex.Message}");
         }
     }
 
