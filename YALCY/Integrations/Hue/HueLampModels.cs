@@ -109,13 +109,21 @@ public sealed record HueBridgeLampSettings(string BridgeId, IReadOnlyList<HueLam
 /// Light N   – shows exactly Stage Kit position N
 /// Lights N+M – shows two opposite positions (handy with 4 pattern lamps)
 /// Strobe    – only flashes on strobe cues, otherwise shows the idle colour/brightness
+/// Strobe+Auto – behaves like Auto, and flashes with the strobe while a strobe cue runs
 /// Off       – not used by YALCY
 /// </summary>
 public static class HueLampRoles
 {
     public const string Auto = "Auto";
     public const string Strobe = "Strobe";
+    public const string StrobeAuto = "Strobe+Auto";
     public const string Off = "Off";
+
+    /// <summary>Lamps that flash on strobe cues (Strobe and Strobe+Auto).</summary>
+    public static bool FlashesOnStrobe(string role) => role == Strobe || role == StrobeAuto;
+
+    /// <summary>Lamps that share the 8 Stage Kit positions (Auto and Strobe+Auto).</summary>
+    public static bool SharesAutoPositions(string role) => role == Auto || role == StrobeAuto;
 
     private static readonly IReadOnlyList<string> AllOptionsInternal = BuildAllOptions();
 
@@ -176,6 +184,7 @@ public static class HueLampRoles
         }
 
         options.Add(Strobe);
+        options.Add(StrobeAuto);
         options.Add(Off);
         return options;
     }

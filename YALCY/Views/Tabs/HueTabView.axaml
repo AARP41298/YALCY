@@ -548,7 +548,7 @@
                                                     HorizontalContentAlignment="Center"
                                                     VerticalContentAlignment="Center"/>
                                         </Grid>
-                                        <TextBlock Text="• Auto: dynamic sharing across 8 Stage Kit cues  • Light N: fixed cue  • Strobe: dedicated strobe"
+                                        <TextBlock Text="• Auto: dynamic sharing across 8 Stage Kit cues  • Light N: fixed cue  • Strobe: dedicated strobe  • Strobe+Auto: pattern like Auto, flashes on strobe cues"
                                                    FontSize="11"
                                                    Foreground="{DynamicResource AppTextMuted}"
                                                    TextWrapping="Wrap"/>

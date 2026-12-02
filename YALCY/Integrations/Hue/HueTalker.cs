@@ -769,13 +769,14 @@ public class HueTalker : IDisposable
     private bool HasDedicatedStrobeLamps()
     {
         var settings = _lampSettings;
-        return AllLights().Any(x => settings.RoleFor(x.Session.BridgeId, x.Light.Id) == HueLampRoles.Strobe);
+        return AllLights().Any(x => HueLampRoles.FlashesOnStrobe(settings.RoleFor(x.Session.BridgeId, x.Light.Id)));
     }
 
     /// <summary>
     /// Renders the Stage Kit LED state onto all pattern lamps of all bridges.
     /// "Auto" lamps share the 8 positions (folded in bridge order, then channel order, e.g. 4 lamps: 1+5, 2+6, 3+7, 4+8),
     /// "Light N" / "Lights N+M" lamps show exactly those positions, strobe and off lamps are skipped here.
+    /// "Strobe+Auto" lamps take part like Auto lamps, but are left to the flasher while a strobe runs.
     /// Must be called while holding _ledStateLock.
     /// </summary>
     private void RenderLeds()
@@ -787,7 +788,7 @@ public class HueTalker : IDisposable
             return;
         }
 
-        var autoCount = lights.Count(x => settings.RoleFor(x.Session.BridgeId, x.Light.Id) == HueLampRoles.Auto);
+        var autoCount = lights.Count(x => HueLampRoles.SharesAutoPositions(settings.RoleFor(x.Session.BridgeId, x.Light.Id)));
         var autoIndex = 0;
 
         foreach (var (session, light) in lights)
@@ -823,6 +824,12 @@ public class HueTalker : IDisposable
                 autoIndex++;
             }
 
+            // The strobe owns this lamp until it stops; StopStrobe re-renders the pattern.
+            if (role == HueLampRoles.StrobeAuto && _strobeRunning)
+            {
+                continue;
+            }
+
             var (r, g, b, isActive) = LightingColorBlender.BlendPod(
                 (_blueMask & positions) != 0,
                 (_redMask & positions) != 0,
@@ -833,7 +840,10 @@ public class HueTalker : IDisposable
         }
     }
 
-    /// <summary>Puts dedicated strobe lamps into their idle colour/brightness. Must hold _ledStateLock.</summary>
+    /// <summary>
+    /// Puts dedicated strobe lamps into their idle colour/brightness. Strobe+Auto lamps have no idle state;
+    /// they go back to the pattern via RenderLeds. Must hold _ledStateLock.
+    /// </summary>
     private void ApplyStrobeIdle()
     {
         var settings = _lampSettings;
@@ -870,6 +880,8 @@ public class HueTalker : IDisposable
         {
             _strobeRunning = false;
             ApplyStrobeIdle();
+            // Strobe+Auto lamps return to the current pattern.
+            RenderLeds();
         }
     }
 
@@ -897,7 +909,7 @@ public class HueTalker : IDisposable
                 var settings = _lampSettings;
                 foreach (var (session, light) in AllLights())
                 {
-                    if (settings.RoleFor(session.BridgeId, light.Id) == HueLampRoles.Strobe)
+                    if (HueLampRoles.FlashesOnStrobe(settings.RoleFor(session.BridgeId, light.Id)))
                     {
                         light.SetState(CancellationToken.None, color, brightness);
                     }
