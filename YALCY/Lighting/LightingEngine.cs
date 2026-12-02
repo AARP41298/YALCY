@@ -21,7 +21,7 @@ public class LightingEngine : IDisposable
     private static readonly Dictionary<UdpIntake.CueByte, Func<LightingCue>> _cueFactories = new()
     {
         { UdpIntake.CueByte.NoCue, static () => new NoCue() },
-        { UdpIntake.CueByte.Menu, static () => new MenuLighting() },
+        { UdpIntake.CueByte.Menu, static () => _idleEffect == IdleEffects.Rainbow ? new RainbowMenuLighting() : new MenuLighting() },
         { UdpIntake.CueByte.Score, static () => new ScoreLighting() },
         { UdpIntake.CueByte.Warm_Manual, static () => new ManualWarm() },
         { UdpIntake.CueByte.Cool_Manual, static () => new ManualCool() },
@@ -45,6 +45,32 @@ public class LightingEngine : IDisposable
         { UdpIntake.CueByte.Intro, static () => new Intro() }
     };
 
+    private static volatile string _idleEffect = IdleEffects.BlueChase;
+    private static readonly object CueLock = new();
+
+    /// <summary>
+    /// Effect shown for YARG's menu (idle) cue. Changing it while the menu is showing restarts the cue,
+    /// so the new effect appears right away.
+    /// </summary>
+    public static string IdleEffect
+    {
+        get => _idleEffect;
+        set
+        {
+            var normalized = IdleEffects.Normalize(value);
+            if (_idleEffect == normalized)
+            {
+                return;
+            }
+
+            _idleEffect = normalized;
+            if (_currentLightingCue is MenuLighting or RainbowMenuLighting)
+            {
+                CueChange((byte)UdpIntake.CueByte.Menu);
+            }
+        }
+    }
+
     internal static LightingCue? CreateCue(UdpIntake.CueByte cue)
     {
         return _cueFactories.TryGetValue(cue, out var factory) ? factory() : null;
@@ -59,11 +85,15 @@ public class LightingEngine : IDisposable
             return;
         }
 
-        StopCurrentCue();
-        // Set and enable the new lighting cue
-        PreviousLightingCue = _currentLightingCue;
-        _currentLightingCue = cue;
-        _currentLightingCue.Enable();
+        // Cue changes come from the UDP thread, and from the UI when the idle effect changes.
+        lock (CueLock)
+        {
+            StopCurrentCue();
+            // Set and enable the new lighting cue
+            PreviousLightingCue = _currentLightingCue;
+            _currentLightingCue = cue;
+            _currentLightingCue.Enable();
+        }
     }
 
     private static void StrobeChange(byte activeStrobeSpeed)

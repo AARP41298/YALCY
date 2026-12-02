@@ -38,6 +38,7 @@ public class SettingsContainer
     public ushort UdpListenPort { get; set; }
     public int? FogDurationPercent { get; set; }
     public int? YargPacketTimeoutSeconds { get; set; }
+    public string? IdleEffect { get; set; }
     public ushort OpenRgbServerPort { get; set; }
     public string? OpenRgbServerIp { get; set; }
     public string? SacnAdapterIp { get; set; }
@@ -151,6 +152,7 @@ internal static class SettingsManager
     public static ushort UdpListenPort { get; set; }
     public static int FogDurationPercent { get; set; }
     public static int YargPacketTimeoutSeconds { get; set; } = DefaultYargPacketTimeoutSeconds;
+    public static string IdleEffect { get; set; } = Lighting.IdleEffects.BlueChase;
     public static ushort OpenRgbServerPort { get; set; }
     public static string? OpenRgbServerIp { get; set; }
     public static string? SacnAdapterIp { get; set; }
@@ -278,6 +280,7 @@ internal static class SettingsManager
         settings.UdpListenPort = mainViewModel.UdpListenPort;
         settings.FogDurationPercent = mainViewModel.FogDurationPercent;
         settings.YargPacketTimeoutSeconds = mainViewModel.YargPacketTimeoutSeconds;
+        settings.IdleEffect = mainViewModel.IdleEffect;
         settings.LifxZoneAssignments = new List<LifxZoneAssignmentSetting>(mainViewModel.GetLifxZoneAssignments());
         settings.HomeAssistantAssignments =
             new List<HomeAssistantAssignmentSetting>(mainViewModel.GetHomeAssistantAssignments());
@@ -560,6 +563,7 @@ internal static class SettingsManager
 
         UdpListenPort = container.UdpListenPort == 0 ? DefaultUdpListenPort : container.UdpListenPort;
         FogDurationPercent = Math.Clamp(container.FogDurationPercent ?? 100, 0, 100);
+        IdleEffect = Lighting.IdleEffects.Normalize(container.IdleEffect);
         YargPacketTimeoutSeconds = Math.Clamp(
             container.YargPacketTimeoutSeconds ?? DefaultYargPacketTimeoutSeconds,
             1,
@@ -687,6 +691,7 @@ internal static class SettingsManager
 
         UdpListenPort = DefaultUdpListenPort;
         FogDurationPercent = 100;
+        IdleEffect = Lighting.IdleEffects.BlueChase;
         YargPacketTimeoutSeconds = DefaultYargPacketTimeoutSeconds;
         LifxZoneAssignments = Array.Empty<LifxZoneAssignmentSetting>();
         HomeAssistantAssignments = Array.Empty<HomeAssistantAssignmentSetting>();

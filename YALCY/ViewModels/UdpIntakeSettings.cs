@@ -20,6 +20,21 @@ public partial class MainWindowViewModel
     private ushort _udpListenPort;
     private int _fogDurationPercent;
     private int _yargPacketTimeoutSeconds;
+    private string _idleEffect = Lighting.IdleEffects.BlueChase;
+
+    public System.Collections.Generic.IReadOnlyList<string> IdleEffectOptions => Lighting.IdleEffects.AllOptions;
+
+    /// <summary>Effect for YARG's menu (idle) cue, shared by every output.</summary>
+    public string IdleEffect
+    {
+        get => _idleEffect;
+        set
+        {
+            var normalized = Lighting.IdleEffects.Normalize(value);
+            this.RaiseAndSetIfChanged(ref _idleEffect, normalized);
+            Lighting.LightingEngine.IdleEffect = normalized;
+        }
+    }
     public ushort UdpListenPort
     {
         get => _udpListenPort;
@@ -61,6 +76,7 @@ public partial class MainWindowViewModel
         UdpListenPort = SettingsManager.UdpListenPort;
         FogDurationPercent = SettingsManager.FogDurationPercent;
         YargPacketTimeoutSeconds = SettingsManager.YargPacketTimeoutSeconds;
+        IdleEffect = SettingsManager.IdleEffect;
     }
 
     private void InitializeUdpIntakeCollections()

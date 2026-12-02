@@ -83,7 +83,7 @@
                                    FontSize="15" 
                                    FontWeight="Bold" 
                                    Foreground="{DynamicResource AppTextPrimary}"/>
-                        <TextBlock Text="Configure inbound telemetry listening port, packet timeout, fog timing, and floating visualizers" 
+                        <TextBlock Text="Configure inbound telemetry listening port, packet timeout, fog timing, idle effect, and floating visualizers" 
                                    FontSize="11" 
                                    Foreground="{DynamicResource AppTextMuted}"/>
                     </StackPanel>
@@ -144,6 +144,27 @@
                                                VerticalContentAlignment="Center"
                                                Background="{DynamicResource AppInputBackground}"
                                                BorderBrush="{DynamicResource AppBorder}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Idle (Menu) Effect Tile -->
+                        <Border Background="{DynamicResource AppCardBackground}"
+                                BorderBrush="{DynamicResource AppBorderStrong}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="14,12"
+                                Margin="4"
+                                ToolTip.Tip="What all lights show while YARG is in its menus. Blue chase: one blue light travels around. Rainbow: all lights share one colour cycling through the rainbow, with one light at a time switched off.">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Idle Effect (menu)"
+                                           FontSize="12"
+                                           FontWeight="Bold"
+                                           Foreground="{DynamicResource AppTextPrimary}"/>
+                                <ComboBox ItemsSource="{Binding IdleEffectOptions}"
+                                          SelectedItem="{Binding IdleEffect, Mode=TwoWay}"
+                                          HorizontalAlignment="Stretch"
+                                          Background="{DynamicResource AppInputBackground}"
+                                          BorderBrush="{DynamicResource AppBorder}"/>
                             </StackPanel>
                         </Border>
 

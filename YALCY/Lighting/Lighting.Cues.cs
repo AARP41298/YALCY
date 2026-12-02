@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace YALCY.Lighting;
 
@@ -917,6 +918,53 @@ namespace YALCY.Lighting;
             LightingOutput.Publish(Red, None);
             LightingOutput.Publish(Yellow, None);
             CuePrimitives.Add(new TimedPattern(PatternList1, 2f));
+            foreach (var primitive in CuePrimitives)
+            {
+                primitive.Enable();
+            }
+        }
+    }
+
+    /// <summary>The effects YALCY can show for YARG's menu (idle) cue.</summary>
+    public static class IdleEffects
+    {
+        /// <summary>Stage Kit original: one blue light travels around the 8 positions.</summary>
+        public const string BlueChase = "Blue chase";
+
+        /// <summary>All lights share one colour that cycles through the rainbow; one light at a time goes dark.</summary>
+        public const string Rainbow = "Rainbow";
+
+        public static IReadOnlyList<string> AllOptions { get; } = new[] { BlueChase, Rainbow };
+
+        public static string Normalize(string? value)
+        {
+            return AllOptions.FirstOrDefault(option =>
+                string.Equals(option, value?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? BlueChase;
+        }
+    }
+
+    /// <summary>
+    /// Menu cue variant: every light shows the same colour, stepping through red, orange, yellow, green, cyan,
+    /// blue and magenta (Stage Kit colours, blended on RGB outputs), while one position at a time is switched off.
+    /// With few lamps that means they stay lit and just change colour.
+    /// </summary>
+    public class RainbowMenuLighting : LightingCue
+    {
+        private static readonly LightingCommand[][] RainbowColors =
+        {
+            new[] { Red },
+            new[] { Red, Yellow },
+            new[] { Yellow },
+            new[] { Green },
+            new[] { Green, Blue },
+            new[] { Blue },
+            new[] { Blue, Red },
+        };
+
+        public override void Enable()
+        {
+            // One sweep of the dark light per colour, same 2 s sweep as the blue chase.
+            CuePrimitives.Add(new RainbowChasePattern(RainbowColors, 2f));
             foreach (var primitive in CuePrimitives)
             {
                 primitive.Enable();

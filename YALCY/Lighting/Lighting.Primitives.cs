@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using YALCY.Udp;
@@ -191,6 +192,75 @@ namespace YALCY.Lighting;
             Udp.UdpIntake.OnBeat -= HandleBeatlineEvent;
             Udp.UdpIntake.OnKeyFrame -= HandleKeyFrameEvent;
             Udp.UdpIntake.OnDrum -= HandleDrumEvent;
+        }
+    }
+
+    /// <summary>
+    /// Lights all 8 positions in one colour (a set of Stage Kit colours), with one position dark that moves
+    /// every step. After each full sweep the colour advances to the next entry of the list.
+    /// </summary>
+    public class RainbowChasePattern : LightingPattern
+    {
+        private static readonly LightingCommand[] StageKitColors =
+        {
+            LightingCommand.RedLeds,
+            LightingCommand.YellowLeds,
+            LightingCommand.GreenLeds,
+            LightingCommand.BlueLeds,
+        };
+
+        private readonly LightingCommand[][] _colors;
+        private readonly float _secondsPerSweep;
+        private CancellationTokenSource _cancellationTokenSource = new();
+
+        public RainbowChasePattern(LightingCommand[][] colors, float secondsPerSweep)
+        {
+            _colors = colors;
+            _secondsPerSweep = secondsPerSweep;
+        }
+
+        public override void Enable()
+        {
+            _cancellationTokenSource = new CancellationTokenSource();
+            _ = RunAsync(_cancellationTokenSource.Token);
+        }
+
+        private async Task RunAsync(CancellationToken cancellationToken)
+        {
+            var step = 0;
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    var darkPosition = step % 8;
+                    var color = _colors[(step / 8) % _colors.Length];
+                    var mask = (byte)(All & ~(1 << darkPosition));
+
+                    // Switch the new colour's LEDs on before the old ones off, so a colour change
+                    // never passes through a blackout.
+                    foreach (var led in StageKitColors.Where(c => Array.IndexOf(color, c) >= 0))
+                    {
+                        LightingOutput.Publish(led, mask);
+                    }
+
+                    foreach (var led in StageKitColors.Where(c => Array.IndexOf(color, c) < 0))
+                    {
+                        LightingOutput.Publish(led, None);
+                    }
+
+                    step = (step + 1) % (8 * _colors.Length);
+                    await Task.Delay(TimeSpan.FromSeconds(_secondsPerSweep / 8), cancellationToken);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cue changed.
+            }
+        }
+
+        public override void KillSelf()
+        {
+            _cancellationTokenSource.Cancel();
         }
     }
 
